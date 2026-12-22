@@ -6,7 +6,7 @@ import { createLobbyScene } from './scene3d.js';
 
 /* ───────────────────────── 설정 ───────────────────────── */
 const DEFAULT_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbzccxcfrQB3tItBW-qro_NZJDCfMjcQOM_w7Z9qz9W8XFm6wGE7B3hCmW53PwPSBOCrMA/exec';
-const LS = { api: 'manmanse:api', sound: 'manmanse:sound', gender: 'manmanse:gender', demoStore: 'manmanse:demoStore:v1' };
+const LS = { api: 'manmanse:api', sound: 'manmanse:sound', gender: 'manmanse:gender', demoStore: 'manmanse:demoStore:v2' };
 const params = new URLSearchParams(location.search);
 const DEMO = params.get('demo') === '1';
 
@@ -38,6 +38,7 @@ function demoStamp() {
 const state = {
   api: '', demo: DEMO, ready: false,
   data: null, events: [], event: null, staff: [],
+  eventId: fromQuery('event') || '', eventPinned: !!fromQuery('event'), reqSeq: 0, gateEventSig: '',
   selected: null, phone4: '', gender: lsGet(LS.gender, '여') === '남' ? '남' : '여',
   stage: 'gate', busy: false, pendingKind: null, phonePurpose: 'choose',
   myChoice: null, myStatus: null,
@@ -94,16 +95,22 @@ const DEMO_STAFF = [
   { staffId: 'S007', name: '윤봄내', role: '행정직' },
   { staffId: 'S008', name: '강산들', role: '교육공무직' },
 ];
-const DEMO_EVENT = {
-  eventId: 'DEMO2027', title: '2027년 송년회', dateText: '2027. 12. 24. (금) 18:00', location: '만천초등학교 체육관',
-  note: '예시 플랜카드 — 실제 시트에는 기록되지 않아요', status: 'open', showListToAll: true, createdAt: '2026-12-22 09:00:00', example: true,
-};
+const DEMO_EVENTS = [
+  {
+    eventId: 'DEMO2027', title: '2027년 송년회', dateText: '2027. 12. 24. (금) 18:00', location: '만천초등학교 체육관',
+    note: '예시 플랜카드 — 실제 시트에는 기록되지 않아요', status: 'open', showListToAll: true, createdAt: '2026-12-22 09:00:00', example: true,
+  },
+  {
+    eventId: 'DEMO2026', title: '2026년 송별회', dateText: '2026. 12. 30. (수) 18:00', location: '만천초등학교 강당',
+    note: '예시 플랜카드 — 실제 시트에는 기록되지 않아요', status: 'open', showListToAll: true, createdAt: '2026-12-21 09:00:00', example: true,
+  },
+];
 function demoLoad() {
   try {
     const o = JSON.parse(lsGet(LS.demoStore, '') || 'null');
     if (o && Array.isArray(o.events) && o.events.length) { o.responses = o.responses || {}; return o; }
   } catch (e) { /* ignore */ }
-  return { events: [JSON.parse(JSON.stringify(DEMO_EVENT))], responses: {} };
+  return { events: DEMO_EVENTS.map((e) => JSON.parse(JSON.stringify(e))), responses: {} };
 }
 function demoSave(s) { lsSet(LS.demoStore, JSON.stringify(s)); }
 function demoCounts(eventId, store) {
@@ -125,13 +132,15 @@ function demoResponses(eventId, store) {
     return { staffId: id, name: s ? s.name : id, status: r.status, memo: r.memo || '', updatedAt: r.updatedAt };
   });
 }
-function demoGet() {
+function demoGet(eventId) {
   const store = demoLoad();
   const events = store.events
     .map((e) => Object.assign({}, e, { counts: demoCounts(e.eventId, store) }))
     .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
   const open = events.filter((e) => e.status === 'open');
-  const ev = open[0] || events[0] || null;
+  let ev = null;
+  if (eventId) ev = events.find((e) => e.eventId === eventId) || null;
+  if (!ev) ev = open[0] || events[0] || null;
   const out = {
     ok: true, demo: true, version: 'demo', events, event: ev,
     counts: ev ? ev.counts : { attend: 0, absent: 0, pending: DEMO_STAFF.length, total: DEMO_STAFF.length },
@@ -164,8 +173,8 @@ function demoPost(body) {
   }
   if (body.action === 'adminGet') {
     if (String(body.pin) !== '0000') return fail('PIN_MISMATCH', '비밀번호가 맞지 않습니다.');
-    const base = demoGet();
-    const ev = base.events.find((e) => e.eventId === body.eventId) || base.event;
+    const base = demoGet(body.eventId);
+    const ev = base.event;
     return {
       ok: true, events: base.events, event: ev || null, counts: ev ? ev.counts : base.counts,
       staff: DEMO_STAFF.map((s) => Object.assign({ active: true }, s)),
@@ -197,21 +206,51 @@ function demoPost(body) {
 }
 
 /* ───────────────────────── 데이터 불러오기 ───────────────────────── */
-async function fetchAll() {
-  if (state.demo) return demoGet();
+async function fetchAll(eventId) {
+  const eid = eventId === undefined ? (state.eventPinned ? state.eventId : '') : eventId;
+  if (state.demo) return demoGet(eid);
   if (!state.api) throw new Error('서버 주소가 없어요. ⚙️ 서버 연결에서 주소를 넣어 주세요.');
-  const d = await apiGet({ action: 'get' });
+  const q = { action: 'get' };
+  if (eid) q.eventId = eid;
+  const d = await apiGet(q);
   if (!d || !d.ok) throw apiFail(d);
   return d;
 }
 
+/* 열려 있는 모임 목록 (선택 중인 모임이 마감이면 그 모임도 맨 앞에 함께 보여 준다) */
+function selectableEvents() {
+  const list = (state.events || []).filter((e) => e && e.eventId && e.status !== 'closed');
+  const cur = state.event;
+  if (cur && cur.eventId && !list.some((e) => e.eventId === cur.eventId)) {
+    const found = (state.events || []).find((e) => e.eventId === cur.eventId);
+    list.unshift(found || cur);
+  }
+  return list;
+}
+function pickDefaultEvent(events) {
+  const list = (events || []).filter((e) => e && e.eventId);
+  const open = list.filter((e) => e.status !== 'closed');
+  const pool = open.length ? open : list;
+  const sorted = pool.slice().sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  return sorted[0] || null;
+}
+function syncEventParam(id) {
+  try {
+    const u = new URL(location.href);
+    if (id) u.searchParams.set('event', id); else u.searchParams.delete('event');
+    history.replaceState(null, '', u.pathname + u.search + u.hash);
+  } catch (e) { /* ignore */ }
+}
+
 function renderGateEventLoading() {
   const box = $('gateEvent');
+  state.gateEventSig = '';
   box.className = 'gate-event';
   box.innerHTML = '<span class="spinner" aria-hidden="true"></span><span>명단과 모임 정보를 불러오는 중이에요…</span>';
 }
 function renderGateEventError(err) {
   const box = $('gateEvent');
+  state.gateEventSig = '';
   box.className = 'gate-event err';
   box.innerHTML = `<div><strong>명단을 불러오지 못했어요.</strong> ${esc(err && err.message ? err.message : '서버 연결을 확인해 주세요.')}</div>
     <div class="ev-btns">
@@ -222,30 +261,71 @@ function renderGateEventError(err) {
 function renderGateEvent() {
   const ev = state.event; const box = $('gateEvent');
   if (!ev) return;
-  const badge = state.demo ? '예시 모드' : '지금 모임';
+  const list = selectableEvents();
+  const multi = list.length >= 2;
+  const badge = state.demo ? '예시 모드' : (ev.status === 'closed' ? '마감된 모임' : '지금 모임');
   const meta = [ev.dateText, ev.location].filter(Boolean).join(' · ');
-  const cnt = state.data && state.data.counts ? ` · 참석 ${state.data.counts.attend} · 불참 ${state.data.counts.absent}` : '';
+  const counts = ev.counts || (state.data && state.data.counts) || null;
+  const cnt = counts ? ` · 참석 ${counts.attend} · 불참 ${counts.absent}` : '';
+  const sig = [state.demo ? 'd' : 'r', state.eventId, ev.eventId, ev.status, ev.example ? '1' : '0', multi ? 'm' : 's',
+    list.map((e) => `${e.eventId}:${e.status}:${e.title}`).join('|')].join('~');
+  if (state.gateEventSig === sig && box.querySelector('.ev-meta')) {
+    box.querySelector('.ev-meta').textContent = meta + cnt;
+    return;
+  }
+  state.gateEventSig = sig;
   box.className = 'gate-event';
-  box.innerHTML = `<span class="ev-badge${ev.example && state.demo ? ' demo' : ''}">${badge}</span>
-    <strong>${esc(ev.title)}</strong><span class="ev-meta">${esc(meta)}${esc(cnt)}</span>`;
+  if (multi) {
+    const opts = list.map((e) => `<option value="${esc(e.eventId)}"${e.eventId === ev.eventId ? ' selected' : ''}>${esc(e.title)}${e.status === 'closed' ? ' (마감)' : ''}</option>`).join('');
+    box.innerHTML = `<div class="ev-row">
+        <span class="ev-badge${ev.example && state.demo ? ' demo' : ''}">${badge}</span>
+        <label class="ev-pick" for="gateEventSel"><span class="ev-pick-label">모임 선택</span>
+          <select id="gateEventSel" aria-label="모임 선택">${opts}</select>
+        </label>
+      </div>
+      <span class="ev-meta">${esc(meta + cnt)}</span>`;
+  } else {
+    box.innerHTML = `<span class="ev-badge${ev.example && state.demo ? ' demo' : ''}">${badge}</span>
+      <strong>${esc(ev.title)}</strong><span class="ev-meta">${esc(meta + cnt)}</span>`;
+  }
+}
+
+/** 지금 고른 모임을 화면(게이트·간판·플랜카드·HUD)에 바로 반영한다. */
+function applyEvent(ev, opts) {
+  opts = opts || {};
+  ev = Object.assign({}, ev, { example: !!state.demo || !!opts.fallback || !!ev.example });
+  const prevId = state.event ? state.event.eventId : '';
+  state.event = ev;
+  if (prevId && prevId !== ev.eventId) { state.myChoice = null; state.myStatus = null; }
+  if (ev.counts && state.data) state.data.counts = ev.counts;
+  if (lobby) lobby.setBanner({ title: ev.title, dateText: ev.dateText, location: ev.location, note: ev.note, example: ev.example });
+  renderGateEvent();
+  renderHudEvent();
+  renderMyStatusHint();
 }
 
 function applyData(d) {
   state.data = d;
   state.staff = (d.staff || []).slice();
   state.events = (d.events || []).slice();
-  let ev = d.event;
+  let ev = null;
+  let pinnedHit = false;
+  if (state.eventPinned && state.eventId) {
+    ev = state.events.find((e) => e.eventId === state.eventId) || (d.event && d.event.eventId === state.eventId ? d.event : null);
+    if (ev) pinnedHit = true;
+  }
+  // 사용자가 고른 모임이 마감·삭제 등으로 사라졌으면 기본(활성 모임)으로 돌아간다
+  if (state.eventPinned && !pinnedHit) state.eventPinned = false;
+  if (!ev) ev = d.event || pickDefaultEvent(state.events);
   let fallback = false;
   if (!ev) {
     ev = { eventId: '', title: '2027년 송년회', dateText: '2027. 12. 24. (금) 18:00', location: '만천초등학교 체육관', note: '', status: 'open', showListToAll: false };
     fallback = true;
   }
-  ev = Object.assign({}, ev, { example: !!d.demo || fallback || !!ev.example });
-  state.event = ev;
+  if (ev.eventId) state.eventId = ev.eventId;
+  if (ev.eventId && d.event && d.event.eventId === ev.eventId && d.counts) ev = Object.assign({}, ev, { counts: d.counts });
   state.ready = true;
-  if (lobby) lobby.setBanner({ title: ev.title, dateText: ev.dateText, location: ev.location, note: ev.note, example: ev.example });
-  renderGateEvent();
-  renderHudEvent();
+  applyEvent(ev, { fallback });
   // 입력칸 활성화
   $('gateName').disabled = false;
   $('gatePhone').disabled = false;
@@ -254,13 +334,44 @@ function applyData(d) {
   if (state.stage === 'gate' && document.activeElement === $('gateName') && $('gateName').value.trim()) renderSuggest();
 }
 
+/** 게이트에서 모임을 바꾼다 — 즉시 화면을 갱신하고 서버에서 그 모임의 최신 인원·응답을 다시 받아 온다. */
+async function selectEvent(eventId, opts) {
+  opts = opts || {};
+  const id = String(eventId || '').trim();
+  if (!id) return;
+  if (!opts.force && state.eventId === id && state.event && state.event.eventId === id) return;
+  state.eventId = id;
+  state.eventPinned = true;
+  const local = (state.events || []).find((e) => e.eventId === id);
+  if (local) applyEvent(local);
+  if (opts.syncUrl !== false) syncEventParam(id);
+  const seq = ++state.reqSeq;
+  try {
+    const d = await fetchAll(id);
+    if (seq !== state.reqSeq) return;
+    applyData(d);
+    if (state.stage === 'gate') renderSuggestIfOpen();
+  } catch (err) {
+    if (seq !== state.reqSeq) return;
+    if (!local) showToast('모임 정보를 불러오지 못했어요: ' + (err.message || '오류'), 3200);
+  }
+}
+function renderSuggestIfOpen() {
+  if (!$('nameSuggest').hidden) renderSuggest();
+}
+
 async function loadData() {
   renderGateEventLoading();
+  const seq = ++state.reqSeq;
   try {
     const d = await fetchAll();
+    if (seq !== state.reqSeq) return false;
     applyData(d);
+    const q = fromQuery('event');
+    if (q && state.event && state.event.eventId && q !== state.event.eventId) syncEventParam(state.event.eventId);
     return true;
   } catch (err) {
+    if (seq !== state.reqSeq) return false;
     state.ready = false;
     $('gateName').disabled = true; $('gatePhone').disabled = true;
     $('gateSubmit').disabled = true;
@@ -270,7 +381,9 @@ async function loadData() {
 }
 async function refreshDataQuiet() {
   try {
+    const seq = state.reqSeq;
     const d = await fetchAll();
+    if (seq !== state.reqSeq) return false;
     applyData(d);
     if ($('statusModal').open) renderStatusModal();
     return true;
@@ -329,6 +442,27 @@ function pickSuggest(i) {
   suggestIdx = -1;
   hideGateError();
   updateGateSubmit();
+  renderMyStatusHint();
+}
+function responseMap() {
+  const map = {};
+  const d = state.data || {};
+  if (d.listVisible) (d.responses || []).forEach((r) => { map[r.staffId] = r; });
+  return map;
+}
+/** 고른 사람이 지금 모임에 이미 응답했는지 보여 준다 (모임을 바꾸면 그 모임 기준으로 다시 계산). */
+function renderMyStatusHint() {
+  const el = $('gateMyStatus');
+  if (!el) return;
+  const ev = state.event;
+  if (!ev || !ev.eventId || state.stage !== 'gate') { el.hidden = true; return; }
+  const person = state.selected || exactNameStaff();
+  if (!person) { el.hidden = true; return; }
+  const r = responseMap()[person.staffId];
+  if (!r) { el.hidden = true; return; }
+  el.className = 'gate-mystatus ' + (r.status === 'absent' ? 'absent' : 'attend');
+  el.textContent = `‘${ev.title}’에 이미 ${r.status === 'absent' ? '❌ 불참' : '⭕ 참석'}으로 응답했어요${r.updatedAt ? ' (' + shortTime(r.updatedAt) + ')' : ''} — 다시 고르면 바뀌어요.`;
+  el.hidden = false;
 }
 function renderSuggest(keep) {
   const ul = $('nameSuggest');
@@ -344,7 +478,12 @@ function renderSuggest(keep) {
     return;
   }
   if (!keep) suggestIdx = -1;
-  ul.innerHTML = suggestItems.map((s, i) => `<li role="option" data-i="${i}"${i === suggestIdx ? ' class="on"' : ''}><strong>${esc(s.name)}</strong><span>${esc(s.role)}</span></li>`).join('');
+  const rmap = responseMap();
+  ul.innerHTML = suggestItems.map((s, i) => {
+    const r = rmap[s.staffId];
+    const st = r ? `<em class="sug-st ${r.status === 'absent' ? 'absent' : 'attend'}">${r.status === 'absent' ? '❌ 불참' : '⭕ 참석'}</em>` : '';
+    return `<li role="option" data-i="${i}"${i === suggestIdx ? ' class="on"' : ''}><strong>${esc(s.name)}</strong><span>${esc(s.role)}${st}</span></li>`;
+  }).join('');
   ul.hidden = false;
   if (keep && suggestIdx >= 0) {
     const el = ul.querySelector('li.on');
@@ -372,7 +511,7 @@ function applyGenderChips() {
 function bindGate() {
   const nameInput = $('gateName');
   nameInput.addEventListener('input', () => {
-    state.selected = null; suggestIdx = -1; hideGateError(); updateGateSubmit(); renderSuggest();
+    state.selected = null; suggestIdx = -1; hideGateError(); updateGateSubmit(); renderSuggest(); renderMyStatusHint();
   });
   nameInput.addEventListener('focus', () => { if (state.ready) renderSuggest(); });
   nameInput.addEventListener('blur', () => { setTimeout(() => { $('nameSuggest').hidden = true; }, 140); });
@@ -431,6 +570,11 @@ function bindGate() {
     if (b.dataset.act === 'retry') loadData();
     if (b.dataset.act === 'demo') location.href = location.pathname + '?demo=1';
   });
+  $('gateEvent').addEventListener('change', (ev) => {
+    const sel = ev.target.closest('#gateEventSel');
+    if (!sel) return;
+    selectEvent(sel.value);
+  });
   $('gateDemo').addEventListener('click', () => { location.href = location.pathname + '?demo=1'; });
   $('gateServer').addEventListener('click', openServerModal);
 }
@@ -464,6 +608,46 @@ function renderHudEvent() {
   const meta = [ev.dateText, ev.location].filter(Boolean).join(' · ');
   $('hudEventMeta').textContent = meta ? '· ' + meta : '';
   $('hudBadge').textContent = state.demo ? '예시' : '모임';
+  const can = selectableEvents().length >= 2;
+  const btn = $('hudEvent');
+  btn.classList.toggle('can-switch', can);
+  btn.title = can ? '눌러서 다른 모임 골라 들어가기' : ev.title;
+  btn.setAttribute('aria-label', can ? `지금 모임 ${ev.title} — 눌러서 다른 모임 고르기` : `지금 모임 ${ev.title}`);
+}
+
+/** 로비 상단 모임 배지를 누르면 입장 게이트로 돌아가 다른 모임을 고를 수 있게 한다. */
+function goBackToGate() {
+  if (state.stage !== 'lobby' || state.busy) return;
+  if (!$('resultOverlay').hidden) return;
+  state.stage = 'gate';
+  state.busy = false;
+  state.pendingKind = null;
+  state.myChoice = null;
+  state.myStatus = null;
+  keys.clear(); for (const k of Object.keys(padState)) padState[k] = false; updateInput();
+  fx.stop();
+  if (lobby) { try { lobby.closeChoice(); lobby.returnToGate(); } catch (e) { /* ignore */ } }
+  $('hud').hidden = true;
+  $('movePad').hidden = true;
+  $('statusBtn').hidden = true;
+  $('brandSub').textContent = '3D 참석 조사 · 문을 열고 들어가요';
+  $('gate').hidden = false;
+  $('gate').classList.remove('is-leaving');
+  renderGateEvent();
+  updateGateSubmit();
+  renderMyStatusHint();
+  const sel = $('gateEventSel');
+  if (sel) { try { sel.focus(); } catch (e) { /* ignore */ } }
+  showToast('모임을 바꾼 뒤 🚪 문 열고 들어가기를 눌러 주세요.', 2800);
+}
+function onHudEventClick() {
+  if (state.stage !== 'lobby' || state.busy || !$('resultOverlay').hidden) return;
+  if (selectableEvents().length < 2) {
+    showToast('지금은 열려 있는 모임이 하나예요. 다른 모임은 관리자에서 등록할 수 있어요.', 2800);
+    return;
+  }
+  sfx.play('click');
+  goBackToGate();
 }
 
 /* ───────────────────────── 이동 입력 (키보드 · 방향패드) ───────────────────────── */
@@ -667,6 +851,7 @@ function bindResult() {
   });
   $('resStatusBtn').addEventListener('click', openStatusModal);
   $('statusBtn').addEventListener('click', openStatusModal);
+  $('hudEvent').addEventListener('click', onHudEventClick);
 }
 
 /* ───────────────────────── 현황 보기 ───────────────────────── */
@@ -1366,7 +1551,9 @@ window.__manmanse = {
   getDebug() {
     return {
       stage: state.stage, busy: state.busy, demo: state.demo, ready: state.ready,
-      event: state.event ? { eventId: state.event.eventId, title: state.event.title, dateText: state.event.dateText, example: state.event.example } : null,
+      eventId: state.eventId,
+      event: state.event ? { eventId: state.event.eventId, title: state.event.title, dateText: state.event.dateText, status: state.event.status, example: state.event.example } : null,
+      selectable: selectableEvents().map((e) => e.eventId),
       counts: state.data ? state.data.counts : null,
       staffCount: state.staff.length,
       selected: state.selected ? { staffId: state.selected.staffId, name: state.selected.name } : null,

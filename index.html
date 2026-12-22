@@ -8,7 +8,7 @@
 <meta name="theme-color" content="#070d1c">
 <link rel="icon" href="./assets/mancheon-logo-favicon.png">
 <link rel="apple-touch-icon" href="./assets/mancheon-logo-favicon.png">
-<link rel="stylesheet" href="./style.css?v=20261222a">
+<link rel="stylesheet" href="./style.css?v=20261222b">
 <script type="importmap">
 {
   "imports": {
@@ -39,11 +39,12 @@
     </header>
 
     <div id="hud" hidden>
-      <div class="hud-event" id="hudEvent">
+      <button type="button" class="hud-event" id="hudEvent">
         <span class="hud-badge" id="hudBadge">모임</span>
         <strong id="hudEventTitle"></strong>
         <span id="hudEventMeta"></span>
-      </div>
+        <span class="hud-switch" aria-hidden="true">🔁 모임 바꾸기</span>
+      </button>
       <p class="hint pill" id="hint">
         <span class="desktop-only">방향키 · WASD 로 걷고, 바닥을 클릭하면 그곳으로 걸어가요. 왼쪽 <b>⭕ 참석문</b> · 오른쪽 <b>❌ 불참문</b>을 누르거나 문 앞으로 걸어가 보세요!</span>
         <span class="mobile-only">아래 방향 버튼으로 걷고, 바닥을 눌러도 그곳으로 걸어가요. 왼쪽 <b>⭕ 참석문</b> · 오른쪽 <b>❌ 불참문</b>을 눌러도 돼요!</span>
@@ -91,6 +92,7 @@
       </label>
       <ul id="nameSuggest" class="suggest" role="listbox" aria-label="명단에서 이름 고르기" hidden></ul>
     </div>
+    <p id="gateMyStatus" class="gate-mystatus" role="status" hidden></p>
 
     <div class="gate-row">
       <label class="field" for="gatePhone"><span>휴대폰 뒷 4자리 <em>(선택)</em></span>
@@ -277,6 +279,6 @@
 <noscript><div class="noscript">JavaScript를 켜야 3D 참석 조사 문을 이용할 수 있어요.</div></noscript>
 
 <script src="./vendor/xlsx.bundle.js"></script>
-<script type="module" src="./app.js?v=20261222a"></script>
+<script type="module" src="./app.js?v=20261222b"></script>
 </body>
 </html>

@@ -1353,6 +1353,32 @@ export function createLobbyScene(container, opts = {}) {
     });
   }
 
+  /** 로비에서 문 밖 입장 게이트 화면으로 되돌아간다 (다른 모임을 고르러 입장 화면으로 돌아가기 위해). */
+  function returnToGate() {
+    st.choosing = null;
+    st.controls = false;
+    st.input.x = 0; st.input.z = 0;
+    st.zoneArmed = true; st.zoneKind = null;
+    burstQueue.length = 0;
+    for (const kind of ['attend', 'absent']) {
+      doors[kind].target = 0; doors[kind].open = 0;
+      applyDoorRotation(kind); applyPortal(kind);
+    }
+    avatar.mode = 'idle'; avatar.target = null; avatar.cb = null;
+    avatar.vx = 0; avatar.vz = 0; avatar.forcedView = null; avatar.hopT = -1; avatar.fade = 1;
+    avatar.hidden = true;
+    if (av) av.root.visible = false;
+    st.enter = null; st.enterResolve = null;
+    st.entOpen = 0; st.entTarget = 0;
+    if (entLeaves.L) entLeaves.L.pivot.rotation.y = 0;
+    if (entLeaves.R) entLeaves.R.pivot.rotation.y = 0;
+    entLight.intensity = 12;
+    entranceGroup.visible = true;
+    st.stage = 'gate';
+    setCamOut();
+    applyCamera();
+  }
+
   /* ───────────────────────── 업데이트 ───────────────────────── */
   const clock = new THREE.Clock();
   let raf = 0;
@@ -1633,6 +1659,7 @@ export function createLobbyScene(container, opts = {}) {
     setInput(x, z) { st.input.x = x; st.input.z = z; },
     walkToDoor,
     openEntranceAndEnter,
+    returnToGate,
     playChoice,
     closeChoice,
     resetAvatarView() { avatar.forcedView = 'front'; avatar.view = 'front'; avatar.moveView = 'front'; setCharView('front'); },
