@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>만천초 전직원 모임 — 3D 참석 조사</title>
+<meta name="description" content="만천초등학교 전직원 모임 참석 조사 — 이름을 넣고 3D 문을 열어 들어가, 왼쪽 참석문과 오른쪽 불참문 가운데 하나를 고르는 참석 조사 웹앱">
+<meta name="theme-color" content="#070d1c">
+<link rel="icon" href="./assets/mancheon-logo-favicon.png">
+<link rel="apple-touch-icon" href="./assets/mancheon-logo-favicon.png">
+<link rel="stylesheet" href="./style.css?v=20261222a">
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<div id="app">
+  <main id="stage">
+    <div id="scene" role="img" aria-label="만천초 3D 참석/불참 문 로비"></div>
+
+    <header class="topbar">
+      <div class="brand">
+        <img src="./assets/mancheon-logo.png" alt="만천초 교표">
+        <div class="brand-text">
+          <strong>만천초 전직원 모임</strong>
+          <span id="brandSub">3D 참석 조사 · 문을 열고 들어가요</span>
+        </div>
+      </div>
+      <div class="top-actions">
+        <button id="soundBtn" class="ghost-btn" type="button" aria-pressed="true" title="효과음 켜기 / 끄기" aria-label="효과음 켜기 끄기">🔊</button>
+        <button id="statusBtn" class="ghost-btn" type="button" hidden>📊 현황</button>
+        <button id="adminBtn" class="ghost-btn" type="button">🔐 관리자</button>
+      </div>
+    </header>
+
+    <div id="hud" hidden>
+      <div class="hud-event" id="hudEvent">
+        <span class="hud-badge" id="hudBadge">모임</span>
+        <strong id="hudEventTitle"></strong>
+        <span id="hudEventMeta"></span>
+      </div>
+      <p class="hint pill" id="hint">
+        <span class="desktop-only">방향키 · WASD 로 걷고, 바닥을 클릭하면 그곳으로 걸어가요. 왼쪽 <b>⭕ 참석문</b> · 오른쪽 <b>❌ 불참문</b>을 누르거나 문 앞으로 걸어가 보세요!</span>
+        <span class="mobile-only">아래 방향 버튼으로 걷고, 바닥을 눌러도 그곳으로 걸어가요. 왼쪽 <b>⭕ 참석문</b> · 오른쪽 <b>❌ 불참문</b>을 눌러도 돼요!</span>
+      </p>
+    </div>
+
+    <div id="movePad" class="dpad" hidden aria-label="이동 버튼">
+      <button type="button" class="dpad-btn up" data-dir="up" aria-label="앞으로 걷기">▲</button>
+      <button type="button" class="dpad-btn left" data-dir="left" aria-label="왼쪽으로 걷기">◀</button>
+      <button type="button" class="dpad-btn right" data-dir="right" aria-label="오른쪽으로 걷기">▶</button>
+      <button type="button" class="dpad-btn down" data-dir="down" aria-label="뒤로 걷기">▼</button>
+      <span class="dpad-center" aria-hidden="true"></span>
+    </div>
+
+    <div id="loading" role="status" aria-live="polite">
+      <div class="loader" aria-hidden="true"></div>
+      <p id="loadingText">3D 로비를 준비하는 중이에요…</p>
+    </div>
+  </main>
+
+  <canvas id="fxCanvas" aria-hidden="true"></canvas>
+</div>
+
+<!-- ① 입장 게이트 -->
+<div id="gate" class="gate-overlay" role="dialog" aria-modal="true" aria-labelledby="gateTitle">
+  <form id="gateForm" class="gate-card" novalidate>
+    <div class="gate-top">
+      <img class="gate-logo" src="./assets/mancheon-logo.png" alt="만천초 교표">
+      <div>
+        <span class="eyebrow">MANCHEON ELEMENTARY SCHOOL</span>
+        <h1 id="gateTitle">만천초 전직원 모임</h1>
+        <p class="gate-sub">3D 참석 조사 · 문을 열고 들어가요</p>
+      </div>
+    </div>
+
+    <div id="gateEvent" class="gate-event" role="status">
+      <span class="spinner" aria-hidden="true"></span><span>모임 정보를 불러오는 중이에요…</span>
+    </div>
+
+    <p class="gate-lead">이름을 넣으면 <b>3D 문이 열리고</b> 로비로 들어가요.<br>로비에서 왼쪽 <b class="att">⭕ 참석문</b>, 오른쪽 <b class="abs">❌ 불참문</b> 중 하나를 골라 주세요.</p>
+
+    <div class="name-wrap">
+      <label class="field" for="gateName"><span>이름</span>
+        <input id="gateName" name="name" type="text" maxlength="20" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="예: 이만천" disabled>
+      </label>
+      <ul id="nameSuggest" class="suggest" role="listbox" aria-label="명단에서 이름 고르기" hidden></ul>
+    </div>
+
+    <div class="gate-row">
+      <label class="field" for="gatePhone"><span>휴대폰 뒷 4자리 <em>(선택)</em></span>
+        <input id="gatePhone" name="phone4" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off" placeholder="휴대폰 뒷 4자리" disabled>
+      </label>
+      <div class="field">
+        <span class="field-label" id="genderLabel">캐릭터</span>
+        <div class="chips" id="genderChips" role="group" aria-labelledby="genderLabel">
+          <button type="button" data-gender="남" aria-pressed="false">👨 남</button>
+          <button type="button" data-gender="여" aria-pressed="false">👩 여</button>
+        </div>
+      </div>
+    </div>
+
+    <p class="muted small" id="gateNote">휴대폰 뒷 4자리는 비워 두어도 돼요. 문을 고를 때 본인 확인으로 한 번 더 여쭤봐요.</p>
+    <p id="gateError" class="error" role="alert" hidden></p>
+
+    <button id="gateSubmit" class="btn primary gate-submit" type="submit" disabled>🚪 문 열고 들어가기</button>
+
+    <div class="gate-foot">
+      <button type="button" id="gateDemo" class="link-btn">🎬 예시(데모)로 둘러보기</button>
+      <button type="button" id="gateServer" class="link-btn">⚙️ 서버 연결</button>
+    </div>
+  </form>
+</div>
+
+<!-- ② 본인 확인 (휴대폰 뒷 4자리) -->
+<dialog id="phoneModal" class="modal phone-modal" aria-labelledby="phoneTitle">
+  <form id="phoneForm" class="modal-card" novalidate>
+    <h2 id="phoneTitle">📱 본인 확인</h2>
+    <p id="phoneWho" class="muted"></p>
+    <label class="field" for="phoneInput"><span>휴대폰 뒷 4자리</span>
+      <input id="phoneInput" name="phone4" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off" placeholder="휴대폰 뒷 4자리">
+    </label>
+    <p id="phoneError" class="error" role="alert" hidden></p>
+    <p class="muted small">선택을 학교 시트에 기록할 때 본인 확인으로 한 번 여쭤봐요.</p>
+    <div class="modal-actions">
+      <button type="button" id="phoneCancel" class="btn">취소</button>
+      <button type="submit" id="phoneOk" class="btn primary">확인하고 문 열기</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- ③ 선택 결과 오버레이 -->
+<div id="resultOverlay" class="result-overlay" hidden>
+  <div class="result-card" role="dialog" aria-modal="true" aria-live="polite" aria-labelledby="resTitle">
+    <span id="resTag" class="res-tag"></span>
+    <h2 id="resTitle" class="res-title"></h2>
+    <p id="resLead" class="res-lead"></p>
+    <div id="resBig" class="res-big" hidden></div>
+    <p id="resStatus" class="res-status" role="status"></p>
+    <div class="res-actions">
+      <button id="resRetry" class="btn primary" type="button" hidden>다시 저장하기</button>
+      <button id="resAgain" class="btn" type="button">🔄 다시 선택하기</button>
+      <button id="resStatusBtn" class="btn" type="button">📊 현황 보기</button>
+    </div>
+  </div>
+</div>
+
+<!-- ④ 현황 보기 -->
+<dialog id="statusModal" class="modal" aria-labelledby="statusTitle">
+  <div class="modal-card">
+    <button class="x-btn" type="button" data-close="statusModal" aria-label="닫기">✕</button>
+    <h2 id="statusTitle">📊 지금까지 참석 현황</h2>
+    <p id="statusMeta" class="muted small"></p>
+    <div id="statusBody"></div>
+    <div class="modal-actions">
+      <button type="button" id="statusRefresh" class="btn">🔄 새로고침</button>
+      <button type="button" class="btn primary" data-close="statusModal">닫기</button>
+    </div>
+  </div>
+</dialog>
+
+<!-- ⑤ 관리자 -->
+<dialog id="adminModal" class="modal admin-modal" aria-labelledby="adminTitle">
+  <div class="modal-card admin-card">
+    <button class="x-btn" type="button" data-close="adminModal" aria-label="닫기">✕</button>
+    <h2 id="adminTitle">🔐 관리자</h2>
+
+    <form id="adminLogin" novalidate>
+      <p class="muted">기존 <b>만천초 모임 참석 조사</b>와 같은 관리자 비밀번호로 열립니다.</p>
+      <label class="field" for="adminPin"><span>관리자 비밀번호</span>
+        <input id="adminPin" type="password" inputmode="numeric" autocomplete="off" placeholder="관리자 비밀번호">
+      </label>
+      <p id="adminError" class="error" role="alert" hidden></p>
+      <div class="modal-actions">
+        <button type="submit" class="btn primary">들어가기</button>
+      </div>
+    </form>
+
+    <div id="adminPanel" hidden>
+      <div class="adm-head">
+        <div class="adm-head-text">
+          <span class="eyebrow">ADMIN</span>
+          <h3 id="admEventTitle">…</h3>
+          <p id="admEventMeta" class="muted small"></p>
+        </div>
+        <label class="field adm-event-pick" for="admEventSel"><span>모임 선택</span>
+          <select id="admEventSel"></select>
+        </label>
+      </div>
+
+      <div id="admCards" class="adm-cards"></div>
+
+      <div class="adm-tools">
+        <button type="button" id="admExportBtn" class="btn primary">📥 엑셀(.xlsx) 다운로드</button>
+        <button type="button" id="admRefreshBtn" class="btn">🔄 새로고침</button>
+        <button type="button" id="admNewEventBtn" class="btn">➕ 새 모임 등록</button>
+        <button type="button" id="admEditEventBtn" class="btn">✏️ 이 모임 수정</button>
+      </div>
+
+      <form id="admEditor" class="adm-editor" hidden novalidate>
+        <h4 id="admEdHeading">새 모임 등록</h4>
+        <label class="field" for="admEdTitle"><span>모임 이름</span>
+          <input id="admEdTitle" type="text" maxlength="60" autocomplete="off" placeholder="예: 2027년 송년회">
+        </label>
+        <div class="grid-2">
+          <label class="field" for="admEdDate"><span>날짜 · 시간</span>
+            <input id="admEdDate" type="text" maxlength="60" autocomplete="off" placeholder="예: 2027. 12. 24. (금) 18:00">
+          </label>
+          <label class="field" for="admEdLoc"><span>장소</span>
+            <input id="admEdLoc" type="text" maxlength="60" autocomplete="off" placeholder="예: 만천초등학교 체육관">
+          </label>
+        </div>
+        <label class="field" for="admEdNote"><span>안내 문구 <em>(선택)</em></span>
+          <input id="admEdNote" type="text" maxlength="300" autocomplete="off" placeholder="플랜카드 아래 작은 글씨">
+        </label>
+        <div class="grid-2">
+          <label class="field" for="admEdStatus"><span>상태</span>
+            <select id="admEdStatus">
+              <option value="open">열림 (응답 받는 중)</option>
+              <option value="closed">마감</option>
+            </select>
+          </label>
+          <label class="check" for="admEdShowList"><input id="admEdShowList" type="checkbox"> <span>전체 명단 공개 (현황 보기에서 이름 보임)</span></label>
+        </div>
+        <p id="admEdErr" class="error" role="alert" hidden></p>
+        <div class="modal-actions">
+          <button type="button" id="admEdCancel" class="btn">취소</button>
+          <button type="submit" id="admEdSave" class="btn primary">저장</button>
+        </div>
+      </form>
+
+      <div class="adm-filter">
+        <div class="chips" id="admFilters" role="group" aria-label="명단 거르기">
+          <button type="button" data-f="all" class="on" aria-pressed="true">전체</button>
+          <button type="button" data-f="attend" aria-pressed="false">⭕ 참석</button>
+          <button type="button" data-f="absent" aria-pressed="false">❌ 불참</button>
+          <button type="button" data-f="pending" aria-pressed="false">⏳ 미응답</button>
+        </div>
+        <input id="admSearch" type="search" placeholder="이름 · 직위 검색" autocomplete="off" aria-label="명단 검색">
+      </div>
+
+      <p id="admToast" class="adm-toast" role="status" hidden></p>
+      <div class="adm-table-wrap">
+        <table id="admTable" class="adm-table">
+          <thead><tr><th>#</th><th>이름</th><th>직위</th><th>참석여부</th><th>응답시각</th><th>비고</th></tr></thead>
+          <tbody id="admTbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</dialog>
+
+<!-- ⑥ 서버 연결 -->
+<dialog id="serverModal" class="modal" aria-labelledby="serverTitle">
+  <form id="serverForm" class="modal-card" novalidate>
+    <button class="x-btn" type="button" data-close="serverModal" aria-label="닫기">✕</button>
+    <h2 id="serverTitle">⚙️ 서버 연결</h2>
+    <p class="muted small">기본값은 기존 <b>만천초 모임 참석 조사</b> Apps Script 주소예요. 보통은 바꿀 필요 없어요.</p>
+    <label class="field" for="serverUrl"><span>Apps Script 웹 앱 URL (/exec)</span>
+      <input id="serverUrl" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://script.google.com/macros/s/.../exec">
+    </label>
+    <p id="serverError" class="error" role="alert" hidden></p>
+    <div class="modal-actions">
+      <button type="button" id="serverReset" class="btn">기본 주소로</button>
+      <button type="submit" id="serverSave" class="btn primary">저장하고 다시 불러오기</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="toast" role="status" aria-live="polite"></div>
+
+<noscript><div class="noscript">JavaScript를 켜야 3D 참석 조사 문을 이용할 수 있어요.</div></noscript>
+
+<script src="./vendor/xlsx.bundle.js"></script>
+<script type="module" src="./app.js?v=20261222a"></script>
+</body>
+</html>

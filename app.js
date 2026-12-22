@@ -1,0 +1,1411 @@
+/* 만천초 3D 참석/불참 문 — manmanse
+ * 입장 게이트(이름 검색 + 선택적 휴대폰 뒷 4자리) → 3D 로비(참석문/불참문) → 기록/연출 → 관리자(현황 · 엑셀 · 모임 관리)
+ * 데이터: 기존 만천초_모임_참석여부_DB / Apps Script v1.1.0 (만천초 모임 참석 조사와 같은 서버)
+ */
+import { createLobbyScene } from './scene3d.js';
+
+/* ───────────────────────── 설정 ───────────────────────── */
+const DEFAULT_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbzccxcfrQB3tItBW-qro_NZJDCfMjcQOM_w7Z9qz9W8XFm6wGE7B3hCmW53PwPSBOCrMA/exec';
+const LS = { api: 'manmanse:api', sound: 'manmanse:sound', gender: 'manmanse:gender', demoStore: 'manmanse:demoStore:v1' };
+const params = new URLSearchParams(location.search);
+const DEMO = params.get('demo') === '1';
+
+const $ = (id) => document.getElementById(id);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+function esc(s) {
+  return String(s === null || s === undefined ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+function lsGet(k, def) { try { const v = localStorage.getItem(k); return v === null ? def : v; } catch (e) { return def; } }
+function lsSet(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* ignore */ } }
+function fromQuery(name) {
+  const m = new RegExp('[?&]' + name + '=([^&]+)').exec(String(location.search || ''));
+  try { return m ? decodeURIComponent(m[1]) : ''; } catch (e) { return ''; }
+}
+function pad2(n) { return ('0' + n).slice(-2); }
+function shortTime(ts) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/.exec(String(ts || ''));
+  if (!m) return String(ts || '');
+  return `${m[2]}/${m[3]} ${m[4]}:${m[5]}`;
+}
+function demoStamp() {
+  const d = new Date();
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+}
+
+/* ───────────────────────── 상태 ───────────────────────── */
+const state = {
+  api: '', demo: DEMO, ready: false,
+  data: null, events: [], event: null, staff: [],
+  selected: null, phone4: '', gender: lsGet(LS.gender, '여') === '남' ? '남' : '여',
+  stage: 'gate', busy: false, pendingKind: null, phonePurpose: 'choose',
+  myChoice: null, myStatus: null,
+  soundMuted: lsGet(LS.sound, '0') === '1',
+  admin: { unlocked: false, pin: '', data: null, eventId: '', filter: 'all', query: '', editMode: '' },
+};
+let lobby = null;
+
+/* ───────────────────────── 서버 연결 ───────────────────────── */
+function validApi(u) { return /^https?:\/\/[^\s]+\/exec$/.test(String(u || '').trim()); }
+function resolveApi() {
+  const q = fromQuery('script');
+  if (validApi(q)) { lsSet(LS.api, q.trim()); return q.trim(); }
+  const saved = lsGet(LS.api, '');
+  if (validApi(saved)) return saved.trim();
+  return validApi(DEFAULT_SCRIPT_URL) ? DEFAULT_SCRIPT_URL : '';
+}
+function apiUrl(query) {
+  const qs = Object.keys(query || {}).map((k) => encodeURIComponent(k) + '=' + encodeURIComponent(query[k])).join('&');
+  return state.api + (state.api.indexOf('?') >= 0 ? '&' : '?') + qs;
+}
+function readJson(res) {
+  return res.text().then((txt) => {
+    const t = String(txt || '').trim();
+    if (!t) throw new Error('서버가 빈 응답을 보냈습니다. 잠시 뒤 다시 시도해 주세요.');
+    try { return JSON.parse(t); } catch (e) { throw new Error('서버 응답을 읽지 못했습니다. 웹 앱 주소(모든 사용자 배포)를 확인해 주세요.'); }
+  });
+}
+function apiFail(d) {
+  const err = new Error((d && (d.message || d.error)) || '요청을 처리하지 못했습니다.');
+  err.code = d && d.error;
+  return err;
+}
+function apiGet(query) {
+  return fetch(apiUrl(query), { redirect: 'follow' }).then(readJson);
+}
+function apiPost(body) {
+  return fetch(state.api, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify(body || {}),
+    redirect: 'follow',
+  }).then(readJson);
+}
+
+/* ───────────────────────── 예시(데모) 데이터 ───────────────────────── */
+const DEMO_STAFF = [
+  { staffId: 'S001', name: '이만천', role: '교원' },
+  { staffId: 'S002', name: '김춘천', role: '교원' },
+  { staffId: 'S003', name: '박효자', role: '행정직' },
+  { staffId: 'S004', name: '최소양', role: '교육공무직' },
+  { staffId: 'S005', name: '한누리', role: '교원' },
+  { staffId: 'S006', name: '오순희', role: '교원' },
+  { staffId: 'S007', name: '윤봄내', role: '행정직' },
+  { staffId: 'S008', name: '강산들', role: '교육공무직' },
+];
+const DEMO_EVENT = {
+  eventId: 'DEMO2027', title: '2027년 송년회', dateText: '2027. 12. 24. (금) 18:00', location: '만천초등학교 체육관',
+  note: '예시 플랜카드 — 실제 시트에는 기록되지 않아요', status: 'open', showListToAll: true, createdAt: '2026-12-22 09:00:00', example: true,
+};
+function demoLoad() {
+  try {
+    const o = JSON.parse(lsGet(LS.demoStore, '') || 'null');
+    if (o && Array.isArray(o.events) && o.events.length) { o.responses = o.responses || {}; return o; }
+  } catch (e) { /* ignore */ }
+  return { events: [JSON.parse(JSON.stringify(DEMO_EVENT))], responses: {} };
+}
+function demoSave(s) { lsSet(LS.demoStore, JSON.stringify(s)); }
+function demoCounts(eventId, store) {
+  const rm = store.responses[eventId] || {};
+  let attend = 0, absent = 0, pending = 0;
+  for (const s of DEMO_STAFF) {
+    const r = rm[s.staffId];
+    if (r && r.status === 'attend') attend++;
+    else if (r && r.status === 'absent') absent++;
+    else pending++;
+  }
+  return { attend, absent, pending, total: DEMO_STAFF.length };
+}
+function demoResponses(eventId, store) {
+  const rm = store.responses[eventId] || {};
+  return Object.keys(rm).map((id) => {
+    const s = DEMO_STAFF.find((x) => x.staffId === id);
+    const r = rm[id];
+    return { staffId: id, name: s ? s.name : id, status: r.status, memo: r.memo || '', updatedAt: r.updatedAt };
+  });
+}
+function demoGet() {
+  const store = demoLoad();
+  const events = store.events
+    .map((e) => Object.assign({}, e, { counts: demoCounts(e.eventId, store) }))
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+  const open = events.filter((e) => e.status === 'open');
+  const ev = open[0] || events[0] || null;
+  const out = {
+    ok: true, demo: true, version: 'demo', events, event: ev,
+    counts: ev ? ev.counts : { attend: 0, absent: 0, pending: DEMO_STAFF.length, total: DEMO_STAFF.length },
+    staff: DEMO_STAFF.slice(), listVisible: !!(ev && ev.showListToAll), responses: [],
+  };
+  if (ev && ev.showListToAll) out.responses = demoResponses(ev.eventId, store);
+  return out;
+}
+function demoPost(body) {
+  const store = demoLoad();
+  const now = demoStamp();
+  const fail = (code, message) => ({ ok: false, error: code, message });
+  if (body.action === 'submit') {
+    const ev = store.events.find((e) => e.eventId === body.eventId);
+    if (!ev) return fail('EVENT_NOT_FOUND', '모임을 찾지 못했습니다.');
+    if (ev.status !== 'open') return fail('EVENT_CLOSED', '이 모임은 마감되었습니다.');
+    const person = DEMO_STAFF.find((s) => s.staffId === body.staffId);
+    if (!person) return fail('STAFF_NOT_FOUND', '명단에서 찾을 수 없는 번호입니다.');
+    if (body.status !== 'attend' && body.status !== 'absent') return fail('BAD_REQUEST', '참석 또는 불참을 골라 주세요.');
+    if (!/^\d{4}$/.test(String(body.phoneLast4 || ''))) return fail('PHONE_REQUIRED', '본인 확인을 위해 휴대폰 뒷 4자리를 입력해 주세요.');
+    store.responses[ev.eventId] = store.responses[ev.eventId] || {};
+    const prev = store.responses[ev.eventId][person.staffId];
+    const rec = { staffId: person.staffId, name: person.name, status: body.status, memo: String(body.memo || '').slice(0, 120), updatedAt: now };
+    store.responses[ev.eventId][person.staffId] = rec;
+    demoSave(store);
+    return { ok: true, saved: true, updated: !!prev, response: rec, counts: demoCounts(ev.eventId, store), listVisible: !!ev.showListToAll, responses: ev.showListToAll ? demoResponses(ev.eventId, store) : [] };
+  }
+  if (body.action === 'adminCheck') {
+    return String(body.pin) === '0000' ? { ok: true, unlocked: true } : fail('PIN_MISMATCH', '비밀번호가 맞지 않습니다. (예시 모드 비밀번호: 0000)');
+  }
+  if (body.action === 'adminGet') {
+    if (String(body.pin) !== '0000') return fail('PIN_MISMATCH', '비밀번호가 맞지 않습니다.');
+    const base = demoGet();
+    const ev = base.events.find((e) => e.eventId === body.eventId) || base.event;
+    return {
+      ok: true, events: base.events, event: ev || null, counts: ev ? ev.counts : base.counts,
+      staff: DEMO_STAFF.map((s) => Object.assign({ active: true }, s)),
+      responses: ev ? demoResponses(ev.eventId, store) : [], lists: {},
+    };
+  }
+  if (body.action === 'adminSaveEvent') {
+    if (String(body.pin) !== '0000') return fail('PIN_MISMATCH', '비밀번호가 맞지 않습니다.');
+    const title = String(body.title || '').trim().slice(0, 60);
+    if (!title) return fail('BAD_REQUEST', '모임 이름을 넣어 주세요.');
+    const fields = {
+      title, dateText: String(body.dateText || '').slice(0, 60), location: String(body.location || '').slice(0, 60),
+      note: String(body.note || '').slice(0, 300), status: body.status === 'closed' ? 'closed' : 'open', showListToAll: !!body.showListToAll,
+    };
+    let saved;
+    if (body.eventId) {
+      const ev = store.events.find((e) => e.eventId === body.eventId);
+      if (!ev) return fail('EVENT_NOT_FOUND', '수정할 모임을 찾지 못했습니다.');
+      Object.assign(ev, fields); saved = ev;
+    } else {
+      const id = 'E' + now.replace(/[^0-9]/g, '');
+      saved = Object.assign({ eventId: id, createdAt: now, example: false }, fields);
+      store.events.push(saved);
+    }
+    demoSave(store);
+    return { ok: true, event: Object.assign({}, saved, { counts: demoCounts(saved.eventId, store) }), created: !body.eventId };
+  }
+  return fail('UNKNOWN_ACTION', '알 수 없는 요청입니다: ' + body.action);
+}
+
+/* ───────────────────────── 데이터 불러오기 ───────────────────────── */
+async function fetchAll() {
+  if (state.demo) return demoGet();
+  if (!state.api) throw new Error('서버 주소가 없어요. ⚙️ 서버 연결에서 주소를 넣어 주세요.');
+  const d = await apiGet({ action: 'get' });
+  if (!d || !d.ok) throw apiFail(d);
+  return d;
+}
+
+function renderGateEventLoading() {
+  const box = $('gateEvent');
+  box.className = 'gate-event';
+  box.innerHTML = '<span class="spinner" aria-hidden="true"></span><span>명단과 모임 정보를 불러오는 중이에요…</span>';
+}
+function renderGateEventError(err) {
+  const box = $('gateEvent');
+  box.className = 'gate-event err';
+  box.innerHTML = `<div><strong>명단을 불러오지 못했어요.</strong> ${esc(err && err.message ? err.message : '서버 연결을 확인해 주세요.')}</div>
+    <div class="ev-btns">
+      <button type="button" class="btn primary" data-act="retry">🔄 다시 시도</button>
+      ${state.demo ? '' : '<button type="button" class="btn" data-act="demo">🎬 예시(데모)로 둘러보기</button>'}
+    </div>`;
+}
+function renderGateEvent() {
+  const ev = state.event; const box = $('gateEvent');
+  if (!ev) return;
+  const badge = state.demo ? '예시 모드' : '지금 모임';
+  const meta = [ev.dateText, ev.location].filter(Boolean).join(' · ');
+  const cnt = state.data && state.data.counts ? ` · 참석 ${state.data.counts.attend} · 불참 ${state.data.counts.absent}` : '';
+  box.className = 'gate-event';
+  box.innerHTML = `<span class="ev-badge${ev.example && state.demo ? ' demo' : ''}">${badge}</span>
+    <strong>${esc(ev.title)}</strong><span class="ev-meta">${esc(meta)}${esc(cnt)}</span>`;
+}
+
+function applyData(d) {
+  state.data = d;
+  state.staff = (d.staff || []).slice();
+  state.events = (d.events || []).slice();
+  let ev = d.event;
+  let fallback = false;
+  if (!ev) {
+    ev = { eventId: '', title: '2027년 송년회', dateText: '2027. 12. 24. (금) 18:00', location: '만천초등학교 체육관', note: '', status: 'open', showListToAll: false };
+    fallback = true;
+  }
+  ev = Object.assign({}, ev, { example: !!d.demo || fallback || !!ev.example });
+  state.event = ev;
+  state.ready = true;
+  if (lobby) lobby.setBanner({ title: ev.title, dateText: ev.dateText, location: ev.location, note: ev.note, example: ev.example });
+  renderGateEvent();
+  renderHudEvent();
+  // 입력칸 활성화
+  $('gateName').disabled = false;
+  $('gatePhone').disabled = false;
+  hideGateError();
+  updateGateSubmit();
+  if (state.stage === 'gate' && document.activeElement === $('gateName') && $('gateName').value.trim()) renderSuggest();
+}
+
+async function loadData() {
+  renderGateEventLoading();
+  try {
+    const d = await fetchAll();
+    applyData(d);
+    return true;
+  } catch (err) {
+    state.ready = false;
+    $('gateName').disabled = true; $('gatePhone').disabled = true;
+    $('gateSubmit').disabled = true;
+    renderGateEventError(err);
+    return false;
+  }
+}
+async function refreshDataQuiet() {
+  try {
+    const d = await fetchAll();
+    applyData(d);
+    if ($('statusModal').open) renderStatusModal();
+    return true;
+  } catch (err) { return false; }
+}
+
+/* ───────────────────────── 한글 초성 검색 ───────────────────────── */
+const CHO = 'ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ';
+function chosung(str) {
+  let out = '';
+  for (let i = 0; i < str.length; i++) {
+    const c = str.charCodeAt(i);
+    if (c >= 0xAC00 && c <= 0xD7A3) out += CHO.charAt(Math.floor((c - 0xAC00) / 588));
+    else out += str.charAt(i);
+  }
+  return out;
+}
+function isJamoOnly(q) {
+  if (!q) return false;
+  for (let i = 0; i < q.length; i++) {
+    const c = q.charCodeAt(i);
+    if (!(c >= 0x3131 && c <= 0x3163) && q.charAt(i) !== ' ') return false;
+  }
+  return true;
+}
+function matchStaff(s, q) {
+  q = String(q || '').replace(/\s+/g, '').toLowerCase();
+  if (!q) return false;
+  const name = String(s.name || ''), role = String(s.role || '');
+  if (name.replace(/\s+/g, '').toLowerCase().indexOf(q) >= 0) return true;
+  if (role.replace(/\s+/g, '').toLowerCase().indexOf(q) >= 0) return true;
+  if (chosung(name).indexOf(q) >= 0) return true;
+  if (isJamoOnly(q) && chosung(role).indexOf(q) >= 0) return true;
+  return false;
+}
+
+/* ───────────────────────── 토스트 ───────────────────────── */
+let toastTimer = null;
+function showToast(msg, ms) {
+  const t = $('toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('show'), ms || 2600);
+}
+
+/* ───────────────────────── 입장 게이트 ───────────────────────── */
+let suggestItems = [];
+let suggestIdx = -1;
+function pickSuggest(i) {
+  const s = suggestItems[i];
+  if (!s) return;
+  state.selected = s;
+  $('gateName').value = s.name;
+  $('nameSuggest').hidden = true;
+  suggestIdx = -1;
+  hideGateError();
+  updateGateSubmit();
+}
+function renderSuggest(keep) {
+  const ul = $('nameSuggest');
+  if (!state.ready || state.stage !== 'gate') { ul.hidden = true; return; }
+  const q = $('gateName').value.trim();
+  let list;
+  if (!q) list = state.staff.slice();
+  else list = state.staff.filter((s) => matchStaff(s, q));
+  suggestItems = list.slice(0, 80);
+  if (!suggestItems.length) {
+    ul.innerHTML = '<li class="empty">명단에서 찾지 못했어요. 이름을 다시 확인해 주세요.</li>';
+    ul.hidden = false;
+    return;
+  }
+  if (!keep) suggestIdx = -1;
+  ul.innerHTML = suggestItems.map((s, i) => `<li role="option" data-i="${i}"${i === suggestIdx ? ' class="on"' : ''}><strong>${esc(s.name)}</strong><span>${esc(s.role)}</span></li>`).join('');
+  ul.hidden = false;
+  if (keep && suggestIdx >= 0) {
+    const el = ul.querySelector('li.on');
+    if (el && el.scrollIntoView) el.scrollIntoView({ block: 'nearest' });
+  }
+}
+function hideGateError() { $('gateError').hidden = true; }
+function showGateError(msg) { $('gateError').textContent = msg; $('gateError').hidden = false; }
+function exactNameStaff() {
+  const v = $('gateName').value.trim();
+  if (!v) return null;
+  const matches = state.staff.filter((s) => s.name === v);
+  return matches.length === 1 ? matches[0] : null;
+}
+function updateGateSubmit() {
+  const ok = state.ready && state.stage === 'gate' && !state.busy && !!(state.selected || exactNameStaff());
+  $('gateSubmit').disabled = !ok;
+}
+function applyGenderChips() {
+  document.querySelectorAll('#genderChips button').forEach((b) => {
+    b.setAttribute('aria-pressed', b.dataset.gender === state.gender ? 'true' : 'false');
+  });
+}
+
+function bindGate() {
+  const nameInput = $('gateName');
+  nameInput.addEventListener('input', () => {
+    state.selected = null; suggestIdx = -1; hideGateError(); updateGateSubmit(); renderSuggest();
+  });
+  nameInput.addEventListener('focus', () => { if (state.ready) renderSuggest(); });
+  nameInput.addEventListener('blur', () => { setTimeout(() => { $('nameSuggest').hidden = true; }, 140); });
+  nameInput.addEventListener('keydown', (ev) => {
+    const ul = $('nameSuggest');
+    if (ul.hidden || !suggestItems.length) return;
+    if (ev.key === 'ArrowDown') { ev.preventDefault(); suggestIdx = Math.min(suggestItems.length - 1, suggestIdx + 1); renderSuggest(true); }
+    else if (ev.key === 'ArrowUp') { ev.preventDefault(); suggestIdx = Math.max(0, suggestIdx - 1); renderSuggest(true); }
+    else if (ev.key === 'Enter' && suggestIdx >= 0) { ev.preventDefault(); pickSuggest(suggestIdx); }
+    else if (ev.key === 'Escape') { ul.hidden = true; }
+  });
+  $('nameSuggest').addEventListener('pointerdown', (ev) => {
+    const li = ev.target.closest('li[data-i]');
+    if (!li) return;
+    ev.preventDefault();
+    pickSuggest(Number(li.dataset.i));
+  });
+  $('nameSuggest').addEventListener('click', (ev) => {
+    const li = ev.target.closest('li[data-i]');
+    if (li && !state.selected) pickSuggest(Number(li.dataset.i));
+  });
+  const digitsOnly = (el) => el.addEventListener('input', () => {
+    const v = el.value.replace(/\D/g, '').slice(0, 4);
+    if (el.value !== v) el.value = v;
+  });
+  digitsOnly($('gatePhone'));
+  digitsOnly($('phoneInput'));
+  document.querySelectorAll('#genderChips button').forEach((b) => {
+    b.addEventListener('click', () => {
+      state.gender = b.dataset.gender === '남' ? '남' : '여';
+      lsSet(LS.gender, state.gender);
+      applyGenderChips();
+    });
+  });
+  $('gateForm').addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    if (state.busy || state.stage !== 'gate') return;
+    if (!state.ready) { showGateError('명단을 아직 불러오지 못했어요. 잠시 뒤 다시 시도해 주세요.'); return; }
+    let person = state.selected || exactNameStaff();
+    if (!person) {
+      const v = nameInput.value.trim();
+      if (!v) showGateError('이름을 넣어 주세요. (예: 이만천)');
+      else showGateError('명단에서 이름을 고르거나, 명단에 있는 이름을 정확히 넣어 주세요.');
+      nameInput.focus();
+      return;
+    }
+    const ph = $('gatePhone').value.replace(/\D/g, '');
+    if (ph && ph.length !== 4) { showGateError('휴대폰 뒷 4자리는 숫자 4자리로 넣어 주세요. (비워 두어도 돼요)'); return; }
+    state.selected = person;
+    state.phone4 = ph;
+    startEntry();
+  });
+  $('gateEvent').addEventListener('click', (ev) => {
+    const b = ev.target.closest('[data-act]');
+    if (!b) return;
+    if (b.dataset.act === 'retry') loadData();
+    if (b.dataset.act === 'demo') location.href = location.pathname + '?demo=1';
+  });
+  $('gateDemo').addEventListener('click', () => { location.href = location.pathname + '?demo=1'; });
+  $('gateServer').addEventListener('click', openServerModal);
+}
+
+async function startEntry() {
+  if (state.busy) return;
+  state.busy = true;
+  hideGateError();
+  const person = state.selected;
+  $('gate').classList.add('is-leaving');
+  setTimeout(() => { $('gate').hidden = true; $('gate').classList.remove('is-leaving'); }, 500);
+  sfx.unlock();
+  sfx.play('enter');
+  lobby.setProfile({ name: person.name, gender: state.gender });
+  $('brandSub').textContent = `${person.name} 님 접속 중`;
+  try { await lobby.openEntranceAndEnter(); } catch (e) { /* ignore */ }
+  state.stage = 'lobby';
+  state.busy = false;
+  $('hud').hidden = false;
+  $('movePad').hidden = false;
+  $('statusBtn').hidden = false;
+  renderHudEvent();
+  lobby.setControlsEnabled(true);
+  showToast(`${person.name} 님, 문이 열렸어요! 왼쪽 ⭕ 참석문 / 오른쪽 ❌ 불참문을 골라 보세요.`, 3400);
+}
+
+function renderHudEvent() {
+  const ev = state.event;
+  if (!ev) return;
+  $('hudEventTitle').textContent = ev.title;
+  const meta = [ev.dateText, ev.location].filter(Boolean).join(' · ');
+  $('hudEventMeta').textContent = meta ? '· ' + meta : '';
+  $('hudBadge').textContent = state.demo ? '예시' : '모임';
+}
+
+/* ───────────────────────── 이동 입력 (키보드 · 방향패드) ───────────────────────── */
+const keys = new Set();
+const padState = { up: false, down: false, left: false, right: false };
+function updateInput() {
+  if (!lobby) return;
+  let x = 0, z = 0;
+  if (keys.has('ArrowLeft') || keys.has('KeyA') || padState.left) x -= 1;
+  if (keys.has('ArrowRight') || keys.has('KeyD') || padState.right) x += 1;
+  if (keys.has('ArrowUp') || keys.has('KeyW') || padState.up) z -= 1;
+  if (keys.has('ArrowDown') || keys.has('KeyS') || padState.down) z += 1;
+  lobby.setInput(x, z);
+}
+function overlayOpen() {
+  return !!document.querySelector('dialog[open]') || !$('resultOverlay').hidden || state.stage !== 'lobby';
+}
+function bindControls() {
+  const MOVE_KEYS = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'KeyA', 'KeyD', 'KeyW', 'KeyS'];
+  window.addEventListener('keydown', (ev) => {
+    if (overlayOpen()) return;
+    if (ev.target && /INPUT|TEXTAREA|SELECT/.test(ev.target.tagName)) return;
+    if (MOVE_KEYS.includes(ev.code)) {
+      ev.preventDefault();
+      keys.add(ev.code); updateInput();
+    }
+  });
+  window.addEventListener('keyup', (ev) => { if (keys.delete(ev.code)) updateInput(); });
+  window.addEventListener('blur', () => { keys.clear(); for (const k of Object.keys(padState)) padState[k] = false; updateInput(); });
+  document.querySelectorAll('.dpad-btn').forEach((btn) => {
+    const dir = btn.dataset.dir;
+    const set = (v) => { padState[dir] = v; btn.classList.toggle('on', v); updateInput(); };
+    btn.addEventListener('pointerdown', (ev) => {
+      ev.preventDefault();
+      try { btn.setPointerCapture(ev.pointerId); } catch (e) { /* ignore */ }
+      set(true);
+    });
+    btn.addEventListener('pointerup', () => set(false));
+    btn.addEventListener('pointercancel', () => set(false));
+    btn.addEventListener('lostpointercapture', () => set(false));
+    btn.addEventListener('contextmenu', (ev) => ev.preventDefault());
+  });
+}
+
+/* ───────────────────────── 선택 흐름 ───────────────────────── */
+function requestChoice(kind) {
+  if (state.stage !== 'lobby' || state.busy) return;
+  const ev = state.event;
+  if (!ev || !ev.eventId) { showToast('지금은 열려 있는 모임이 없어 선택을 기록할 수 없어요. 관리자에게 문의해 주세요.'); return; }
+  if (ev.status !== 'open') { showToast('이 모임은 마감되었어요. 관리자에게 문의해 주세요.'); return; }
+  state.busy = true;
+  state.pendingKind = kind;
+  lobby.setControlsEnabled(false);
+  if (!/^\d{4}$/.test(state.phone4)) {
+    state.phonePurpose = 'choose';
+    openPhoneModal();
+    return;
+  }
+  doChoice(kind);
+}
+
+function openPhoneModal(errMsg) {
+  const person = state.selected;
+  const label = state.pendingKind === 'attend' ? '⭕ 참석문' : '❌ 불참문';
+  $('phoneWho').textContent = `${person.name} 님, ${label}을 열기 전에 본인 확인을 할게요.`;
+  $('phoneError').hidden = !errMsg;
+  if (errMsg) $('phoneError').textContent = errMsg;
+  $('phoneInput').value = '';
+  const dlg = $('phoneModal');
+  if (!dlg.open) dlg.showModal();
+  setTimeout(() => { try { $('phoneInput').focus(); } catch (e) { /* ignore */ } }, 60);
+}
+function cancelPhoneModal() {
+  $('phoneModal').close();
+  if (state.phonePurpose === 'choose') {
+    state.busy = false;
+    state.pendingKind = null;
+    if (state.stage === 'lobby' && $('resultOverlay').hidden) lobby.setControlsEnabled(true);
+  }
+}
+function bindPhoneModal() {
+  $('phoneForm').addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    const v = $('phoneInput').value.replace(/\D/g, '');
+    if (v.length !== 4) { $('phoneError').textContent = '휴대폰 뒷 4자리를 숫자 4자리로 넣어 주세요.'; $('phoneError').hidden = false; return; }
+    state.phone4 = v;
+    const purpose = state.phonePurpose;
+    $('phoneModal').close();
+    if (purpose === 'choose' && state.pendingKind) doChoice(state.pendingKind);
+    else if (purpose === 'retry' && state.myChoice) {
+      state.phonePurpose = 'choose';
+      submitChoice(state.myChoice);
+    }
+  });
+  $('phoneCancel').addEventListener('click', cancelPhoneModal);
+  $('phoneModal').addEventListener('cancel', (ev) => { ev.preventDefault(); cancelPhoneModal(); });
+}
+
+function doChoice(kind) {
+  state.stage = 'choosing';
+  state.myChoice = kind;
+  state.busy = true;
+  state.pendingKind = null;
+  lobby.playChoice(kind);
+  sfx.play(kind === 'attend' ? 'attend' : 'absent');
+  if (kind === 'attend') fx.celebrate(); else fx.depart();
+  showResult(kind);
+  submitChoice(kind);
+}
+
+function setResultStatus(cls, msg) {
+  const el = $('resStatus');
+  el.className = 'res-status' + (cls === 'ok' ? ' ok' : cls === 'err' ? ' err' : '');
+  el.textContent = msg || '';
+}
+
+function showResult(kind) {
+  const ov = $('resultOverlay');
+  const person = state.selected;
+  ov.className = 'result-overlay ' + kind;
+  if (kind === 'attend') {
+    $('resTag').textContent = '⭕ 참석문';
+    $('resTitle').textContent = `환영합니다! ${person.name}님 🎉`;
+    $('resLead').textContent = '탁월한 선택입니다! 함께해 주셔서 감사해요!';
+    $('resBig').hidden = true; $('resBig').textContent = '';
+  } else {
+    $('resTag').textContent = '❌ 불참문';
+    $('resTitle').textContent = '다음번에는 함께 해주실꺼죠~~';
+    $('resLead').textContent = `${person.name}님, 오늘 하루도 수고 많으셨어요!`;
+    $('resBig').textContent = '와~~ 퇴근이다! 🏃💨';
+    $('resBig').hidden = false;
+  }
+  $('resRetry').hidden = true;
+  setResultStatus('', state.demo ? '예시 모드 — 브라우저에만 기록돼요' : '시트에 기록하는 중이에요…');
+  document.body.classList.add('result-open');
+  ov.hidden = false;
+}
+
+function applySubmitResult(d, kind) {
+  const ev = state.event;
+  if (d.counts) {
+    ev.counts = d.counts;
+    if (state.data) state.data.counts = d.counts;
+    const e = state.events.find((x) => x.eventId === ev.eventId);
+    if (e) e.counts = d.counts;
+  }
+  if (state.data) {
+    if (typeof d.listVisible !== 'undefined') state.data.listVisible = !!d.listVisible;
+    if (Array.isArray(d.responses)) state.data.responses = d.responses;
+  }
+  state.myStatus = kind;
+  renderHudEvent();
+  if ($('statusModal').open) renderStatusModal();
+}
+
+async function submitChoice(kind) {
+  const person = state.selected, ev = state.event;
+  $('resRetry').hidden = true;
+  setResultStatus('', state.demo ? '예시 모드 — 브라우저에만 기록돼요' : '시트에 기록하는 중이에요…');
+  const payload = { action: 'submit', eventId: ev.eventId, staffId: person.staffId, status: kind, memo: '', phoneLast4: state.phone4 };
+  try {
+    let d;
+    if (state.demo) { await sleep(380); d = demoPost(payload); }
+    else d = await apiPost(payload);
+    if (!d || !d.ok) throw apiFail(d);
+    applySubmitResult(d, kind);
+    const msg = d.updated ? '✅ 시트에 기록했어요 (전에 골랐던 선택을 바꿨어요)' : (state.demo ? '✅ 예시 모드에 기록했어요 — 실제 시트에는 저장되지 않아요' : '✅ 시트에 참석 여부가 기록되었어요');
+    setResultStatus('ok', msg);
+  } catch (err) {
+    if (err.code === 'PHONE_REQUIRED' || err.code === 'PHONE_MISMATCH') {
+      setResultStatus('err', '⚠️ 휴대폰 뒷 4자리가 맞지 않아 기록되지 않았어요.');
+      $('resRetry').textContent = '📱 뒷 4자리 다시 입력';
+      $('resRetry').dataset.mode = 'phone';
+      $('resRetry').hidden = false;
+    } else {
+      setResultStatus('err', `⚠️ 기록하지 못했어요: ${err.message || '서버 오류'}`);
+      $('resRetry').textContent = '🔄 다시 저장하기';
+      $('resRetry').dataset.mode = 'retry';
+      $('resRetry').hidden = false;
+    }
+  }
+}
+
+function bindResult() {
+  $('resRetry').addEventListener('click', () => {
+    if ($('resRetry').dataset.mode === 'phone') {
+      state.phonePurpose = 'retry';
+      state.phone4 = '';
+      openPhoneModal('휴대폰 뒷 4자리를 다시 확인해 주세요.');
+    } else submitChoice(state.myChoice);
+  });
+  $('resAgain').addEventListener('click', () => {
+    $('resultOverlay').hidden = true;
+    document.body.classList.remove('result-open');
+    fx.stop();
+    state.busy = false; state.stage = 'lobby'; state.pendingKind = null; state.myChoice = null; state.myStatus = null;
+    lobby.closeChoice();
+    lobby.setControlsEnabled(true);
+    sfx.play('click');
+    showToast('다시 고를 수 있어요! 문 앞으로 걸어가거나 문을 눌러 주세요.', 2400);
+  });
+  $('resStatusBtn').addEventListener('click', openStatusModal);
+  $('statusBtn').addEventListener('click', openStatusModal);
+}
+
+/* ───────────────────────── 현황 보기 ───────────────────────── */
+function statCardsHtml(counts) {
+  return `<div class="stats-grid">
+    <div class="stat attend"><b>${counts.attend}</b><span>⭕ 참석</span></div>
+    <div class="stat absent"><b>${counts.absent}</b><span>❌ 불참</span></div>
+    <div class="stat pending"><b>${counts.pending}</b><span>⏳ 미응답</span></div>
+    <div class="stat total"><b>${counts.total}</b><span>👥 전체</span></div>
+  </div>`;
+}
+function computeLists() {
+  const d = state.data || {};
+  const rmap = {};
+  (d.responses || []).forEach((r) => { rmap[r.staffId] = r; });
+  const lists = { attend: [], absent: [], pending: [] };
+  for (const s of state.staff) {
+    const r = rmap[s.staffId];
+    if (r && r.status === 'attend') lists.attend.push(s.name);
+    else if (r && r.status === 'absent') lists.absent.push(s.name);
+    else lists.pending.push(s.name);
+  }
+  return lists;
+}
+function renderStatusModal() {
+  const d = state.data || {};
+  const ev = state.event || {};
+  const counts = d.counts || { attend: 0, absent: 0, pending: 0, total: 0 };
+  $('statusMeta').textContent = [ev.title, ev.dateText, state.demo ? '예시 데이터' : ''].filter(Boolean).join(' · ');
+  let html = statCardsHtml(counts);
+  if (d.listVisible) {
+    const lists = computeLists();
+    const chips = (arr, cls) => (arr.length ? arr.map((n) => `<span>${esc(n)}</span>`).join('') : '<span>아직 없어요</span>');
+    html += `<div class="namelist-block"><h4>⭕ 참석 (${lists.attend.length})</h4><div class="chips-list attend">${chips(lists.attend)}</div></div>`;
+    html += `<div class="namelist-block"><h4>❌ 불참 (${lists.absent.length})</h4><div class="chips-list absent">${chips(lists.absent)}</div></div>`;
+    html += `<details class="namelist-block"><summary style="cursor:pointer;font-size:13px;font-weight:800;color:#dbe4fb;">⏳ 미응답 (${lists.pending.length}) 명단 펼쳐 보기</summary><div class="chips-list pending" style="margin-top:6px;">${chips(lists.pending)}</div></details>`;
+  } else {
+    html += '<p class="muted small">이 모임은 전체 명단 공개가 꺼져 있어 인원수만 보여요.</p>';
+  }
+  $('statusBody').innerHTML = html;
+}
+function openStatusModal() {
+  renderStatusModal();
+  const dlg = $('statusModal');
+  if (!dlg.open) dlg.showModal();
+}
+
+/* ───────────────────────── 관리자 ───────────────────────── */
+function showAdminErr(msg) { $('adminError').textContent = msg; $('adminError').hidden = false; }
+let admToastTimer = null;
+function showAdmToast(msg, isErr) {
+  const t = $('admToast');
+  t.textContent = msg;
+  t.className = 'adm-toast' + (isErr ? ' err' : '');
+  t.hidden = false;
+  clearTimeout(admToastTimer);
+  admToastTimer = setTimeout(() => { t.hidden = true; }, 3600);
+}
+function openAdmin() {
+  const dlg = $('adminModal');
+  $('adminError').hidden = true;
+  if (state.admin.unlocked) {
+    $('adminLogin').hidden = true; $('adminPanel').hidden = false;
+    refreshAdmin();
+  } else {
+    $('adminLogin').hidden = false; $('adminPanel').hidden = true;
+    $('adminPin').value = '';
+  }
+  if (!dlg.open) dlg.showModal();
+  if (!state.admin.unlocked) setTimeout(() => { try { $('adminPin').focus(); } catch (e) { /* ignore */ } }, 60);
+}
+async function adminLogin() {
+  const pin = $('adminPin').value.trim();
+  if (!pin) { showAdminErr('관리자 비밀번호를 넣어 주세요.'); return; }
+  try {
+    let d;
+    if (state.demo) d = demoPost({ action: 'adminCheck', pin });
+    else d = await apiPost({ action: 'adminCheck', pin });
+    if (!d || !d.ok) throw apiFail(d);
+    state.admin.unlocked = true;
+    state.admin.pin = pin;
+    $('adminError').hidden = true;
+    $('adminLogin').hidden = true; $('adminPanel').hidden = false;
+    await refreshAdmin();
+  } catch (err) {
+    showAdminErr(err.message || '비밀번호가 맞지 않습니다. 다시 입력해 주세요.');
+  }
+}
+async function refreshAdmin() {
+  const a = state.admin;
+  const eventId = a.eventId || (state.event && state.event.eventId) || '';
+  try {
+    let d;
+    if (state.demo) d = demoPost({ action: 'adminGet', pin: a.pin, eventId });
+    else d = await apiPost({ action: 'adminGet', pin: a.pin, eventId });
+    if (!d || !d.ok) throw apiFail(d);
+    a.data = d;
+    if (d.event && d.event.eventId) a.eventId = d.event.eventId;
+    else if (!d.events || !d.events.length) a.eventId = '';
+    renderAdmin();
+  } catch (err) {
+    if (err.code === 'PIN_MISMATCH') {
+      a.unlocked = false;
+      $('adminPanel').hidden = true; $('adminLogin').hidden = false;
+      showAdminErr('비밀번호가 맞지 않습니다. 다시 입력해 주세요.');
+    } else {
+      showAdmToast('관리자 정보를 불러오지 못했어요: ' + (err.message || '오류'), true);
+    }
+  }
+}
+function renderAdmin() {
+  const a = state.admin, d = a.data;
+  if (!d) return;
+  const ev = d.event || null;
+  const c = d.counts || { attend: 0, absent: 0, pending: 0, total: 0 };
+  $('admEventTitle').textContent = ev ? ev.title : '등록된 모임이 없어요';
+  $('admEventMeta').textContent = ev
+    ? [ev.dateText, ev.location, ev.status === 'closed' ? '마감됨' : '열림', ev.showListToAll ? '명단 공개' : '명단 비공개'].filter(Boolean).join(' · ')
+    : '아래 "➕ 새 모임 등록"으로 모임을 만들어 보세요.';
+  const events = d.events || [];
+  $('admEventSel').innerHTML = events.length
+    ? events.map((e) => `<option value="${esc(e.eventId)}"${e.eventId === a.eventId ? ' selected' : ''}>${esc(e.title)} (${e.status === 'closed' ? '마감' : '열림'}) · 참석 ${(e.counts && e.counts.attend) || 0}</option>`).join('')
+    : '<option value="">등록된 모임 없음</option>';
+  $('admCards').innerHTML = statCardsHtml(c);
+  $('admExportBtn').disabled = !ev;
+  $('admEditEventBtn').disabled = !ev;
+  renderAdminTable();
+}
+function renderAdminTable() {
+  const a = state.admin, d = a.data;
+  if (!d) return;
+  const rmap = {};
+  (d.responses || []).forEach((r) => { rmap[r.staffId] = r; });
+  let rows = (d.staff || []).filter((s) => s.active).map((s, i) => {
+    const r = rmap[s.staffId];
+    return { no: i + 1, staffId: s.staffId, name: s.name, role: s.role || '', status: r ? r.status : 'pending', updatedAt: r ? r.updatedAt : '', memo: r ? r.memo : '' };
+  });
+  if (a.filter !== 'all') rows = rows.filter((r) => r.status === a.filter);
+  const q = a.query.trim();
+  if (q) rows = rows.filter((r) => matchStaff({ name: r.name, role: r.role }, q));
+  $('admTbody').innerHTML = rows.length
+    ? rows.map((r) => `<tr>
+        <td>${r.no}</td>
+        <td>${esc(r.name)}</td>
+        <td>${esc(r.role)}</td>
+        <td><span class="st ${r.status}">${r.status === 'attend' ? '⭕ 참석' : r.status === 'absent' ? '❌ 불참' : '⏳ 미응답'}</span></td>
+        <td>${esc(shortTime(r.updatedAt))}</td>
+        <td>${esc(r.memo || '')}</td>
+      </tr>`).join('')
+    : '<tr><td colspan="6" class="adm-empty">해당하는 사람이 없어요.</td></tr>';
+}
+
+/* 모임 등록/수정 편집기 */
+function openEditor(mode) {
+  const a = state.admin, d = a.data;
+  a.editMode = mode;
+  const ed = $('admEditor');
+  $('admEdErr').hidden = true;
+  const ev = d && d.event;
+  if (mode === 'edit' && ev) {
+    $('admEdHeading').textContent = '✏️ 모임 정보 수정';
+    $('admEdTitle').value = ev.title || '';
+    $('admEdDate').value = ev.dateText || '';
+    $('admEdLoc').value = ev.location || '';
+    $('admEdNote').value = ev.note || '';
+    $('admEdStatus').value = ev.status === 'closed' ? 'closed' : 'open';
+    $('admEdShowList').checked = !!ev.showListToAll;
+  } else {
+    $('admEdHeading').textContent = '➕ 새 모임 등록';
+    $('admEdTitle').value = '';
+    $('admEdDate').value = '';
+    $('admEdLoc').value = '';
+    $('admEdNote').value = '';
+    $('admEdStatus').value = 'open';
+    $('admEdShowList').checked = true;
+  }
+  ed.hidden = false;
+  $('admEdTitle').focus();
+  try { ed.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } catch (e) { /* ignore */ }
+}
+async function saveEventEditor(ev) {
+  ev.preventDefault();
+  const a = state.admin, d = a.data;
+  const title = $('admEdTitle').value.trim();
+  if (!title) { $('admEdErr').textContent = '모임 이름을 넣어 주세요.'; $('admEdErr').hidden = false; return; }
+  const editing = a.editMode === 'edit' && d && d.event;
+  const body = {
+    action: 'adminSaveEvent', pin: a.pin,
+    eventId: editing ? d.event.eventId : '',
+    title, dateText: $('admEdDate').value.trim(), location: $('admEdLoc').value.trim(), note: $('admEdNote').value.trim(),
+    status: $('admEdStatus').value, showListToAll: $('admEdShowList').checked,
+  };
+  $('admEdSave').disabled = true;
+  try {
+    let r;
+    if (state.demo) r = demoPost(body);
+    else r = await apiPost(body);
+    if (!r || !r.ok) throw apiFail(r);
+    $('admEditor').hidden = true;
+    a.eventId = r.event && r.event.eventId ? r.event.eventId : a.eventId;
+    showAdmToast(r.created ? `새 모임 "${title}"을(를) 등록했어요.` : `"${title}" 모임 정보를 저장했어요.`);
+    await refreshAdmin();
+    await refreshDataQuiet();
+  } catch (err) {
+    $('admEdErr').textContent = '저장하지 못했어요: ' + (err.message || '오류');
+    $('admEdErr').hidden = false;
+  } finally {
+    $('admEdSave').disabled = false;
+  }
+}
+
+/* ───────────────────────── 엑셀(.xlsx) 내려받기 ───────────────────────── */
+function safeFileName(s) { return String(s || '모임').replace(/[\\/:*?"<>|]/g, ' ').replace(/\s+/g, '_').slice(0, 40) || '모임'; }
+function exportXlsx() {
+  const d = state.admin.data;
+  if (!d || !d.event) { showAdmToast('내려받을 모임이 없어요.', true); return; }
+  if (typeof XLSX === 'undefined') { showAdmToast('엑셀 라이브러리를 불러오지 못했어요. 새로고침 후 다시 시도해 주세요.', true); return; }
+  const ev = d.event;
+  const c = d.counts || { attend: 0, absent: 0, pending: 0, total: 0 };
+  const rmap = {};
+  (d.responses || []).forEach((r) => { rmap[r.staffId] = r; });
+  const staff = (d.staff || []).filter((s) => s.active);
+  const now = new Date();
+  const stamp = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())} ${pad2(now.getHours())}:${pad2(now.getMinutes())}`;
+  const fileDate = `${now.getFullYear()}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}`;
+  const FONT = '맑은 고딕';
+  const thin = { style: 'thin', color: { rgb: 'C3CDE0' } };
+  const border = { top: thin, bottom: thin, left: thin, right: thin };
+  const center = { horizontal: 'center', vertical: 'center' };
+  const left = { horizontal: 'left', vertical: 'center', wrapText: true };
+
+  const ws = {};
+  const merges = [];
+  // 1행: 제목
+  const titleStyle = { font: { name: FONT, sz: 18, bold: true, color: { rgb: 'FFFFFF' } }, fill: { fgColor: { rgb: '1B2C58' } }, alignment: center };
+  for (const col of ['A', 'B', 'C', 'D', 'E', 'F']) ws[col + '1'] = { v: col === 'A' ? `${ev.title} — 참석 현황` : '', t: 's', s: titleStyle };
+  merges.push('A1:F1');
+  // 2행: 일시 · 장소
+  const subStyle = { font: { name: FONT, sz: 11, bold: true, color: { rgb: 'FFFFFF' } }, fill: { fgColor: { rgb: '2C4A8A' } }, alignment: center };
+  const subText = `일시: ${ev.dateText || '-'}   |   장소: ${ev.location || '-'}${ev.note ? '   |   ' + ev.note : ''}`;
+  for (const col of ['A', 'B', 'C', 'D', 'E', 'F']) ws[col + '2'] = { v: col === 'A' ? subText : '', t: 's', s: subStyle };
+  merges.push('A2:F2');
+  // 3행: 요약
+  const sumStyle = { font: { name: FONT, sz: 11.5, bold: true, color: { rgb: '1B2C58' } }, fill: { fgColor: { rgb: 'FFF3D0' } }, alignment: center };
+  const sumText = `참석 ${c.attend}명   ·   불참 ${c.absent}명   ·   미응답 ${c.pending}명   ·   전체 ${c.total}명`;
+  for (const col of ['A', 'B', 'C', 'D', 'E', 'F']) ws[col + '3'] = { v: col === 'A' ? sumText : '', t: 's', s: sumStyle };
+  merges.push('A3:F3');
+  // 4행: 내려받은 시각
+  const metaStyle = { font: { name: FONT, sz: 9.5, color: { rgb: '6B7280' } }, alignment: left };
+  for (const col of ['A', 'B', 'C', 'D', 'E', 'F']) ws[col + '4'] = { v: col === 'A' ? `만천초등학교 전직원 모임 참석 조사  ·  내려받은 시각 ${stamp}` : '', t: 's', s: metaStyle };
+  merges.push('A4:F4');
+  // 5행: 머리글
+  const heads = ['연번', '이름', '직위', '참석여부', '응답시각', '비고'];
+  const headStyle = { font: { name: FONT, sz: 11, bold: true, color: { rgb: 'FFFFFF' } }, fill: { fgColor: { rgb: '334E8F' } }, alignment: center, border };
+  heads.forEach((h, i) => { ws[String.fromCharCode(65 + i) + '5'] = { v: h, t: 's', s: headStyle }; });
+
+  const stText = { attend: '참석', absent: '불참', pending: '미응답' };
+  const stStyle = {
+    attend: { font: { name: FONT, sz: 10.5, bold: true, color: { rgb: '0B6B45' } }, fill: { fgColor: { rgb: 'D9F7E6' } }, alignment: center, border },
+    absent: { font: { name: FONT, sz: 10.5, bold: true, color: { rgb: '3F35A8' } }, fill: { fgColor: { rgb: 'E4E0FF' } }, alignment: center, border },
+    pending: { font: { name: FONT, sz: 10.5, color: { rgb: '6B7280' } }, fill: { fgColor: { rgb: 'F1F3F6' } }, alignment: center, border },
+  };
+  const cellBase = { name: FONT, sz: 10.5 };
+  staff.forEach((s, i) => {
+    const r = i + 5 + 1; // 6행부터
+    const resp = rmap[s.staffId];
+    const status = resp ? (resp.status === 'absent' ? 'absent' : 'attend') : 'pending';
+    ws['A' + r] = { v: i + 1, t: 'n', s: { font: cellBase, alignment: center, border } };
+    ws['B' + r] = { v: s.name, t: 's', s: { font: { name: FONT, sz: 10.5, bold: true, color: { rgb: '1B2C58' } }, alignment: left, border } };
+    ws['C' + r] = { v: s.role || '', t: 's', s: { font: cellBase, alignment: left, border } };
+    ws['D' + r] = { v: stText[status], t: 's', s: stStyle[status] };
+    ws['E' + r] = { v: resp && resp.updatedAt ? String(resp.updatedAt) : '-', t: 's', s: { font: { name: FONT, sz: 10, color: { rgb: '4B5563' } }, alignment: center, border } };
+    ws['F' + r] = { v: resp && resp.memo ? String(resp.memo) : '', t: 's', s: { font: cellBase, alignment: left, border } };
+  });
+  const lastRow = 5 + staff.length;
+  ws['!ref'] = `A1:F${lastRow}`;
+  ws['!merges'] = merges.map((m) => XLSX.utils.decode_range(m));
+  ws['!cols'] = [{ wch: 6 }, { wch: 14 }, { wch: 20 }, { wch: 11 }, { wch: 21 }, { wch: 30 }];
+  const rowsMeta = [{ hpt: 34 }, { hpt: 22 }, { hpt: 22 }, { hpt: 18 }, { hpt: 24 }];
+  for (let i = 0; i < staff.length; i++) rowsMeta.push({ hpt: 19 });
+  ws['!rows'] = rowsMeta;
+  ws['!autofilter'] = { ref: `A5:F${lastRow}` };
+
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, '참석현황');
+  const filename = `만천초_${safeFileName(ev.title)}_참석현황_${fileDate}.xlsx`;
+  try {
+    const arr = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+    const blob = new Blob([arr], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { try { URL.revokeObjectURL(url); a.remove(); } catch (e) { /* ignore */ } }, 1500);
+    showAdmToast(`엑셀 파일을 내려받았어요: ${filename}`);
+  } catch (err) {
+    showAdmToast('엑셀 파일을 만들지 못했어요: ' + (err.message || '오류'), true);
+  }
+}
+
+function bindAdmin() {
+  $('adminBtn').addEventListener('click', openAdmin);
+  $('adminLogin').addEventListener('submit', (ev) => { ev.preventDefault(); adminLogin(); });
+  $('admEventSel').addEventListener('change', () => { state.admin.eventId = $('admEventSel').value; refreshAdmin(); });
+  $('admRefreshBtn').addEventListener('click', async () => { await refreshAdmin(); await refreshDataQuiet(); showAdmToast('최신 현황으로 새로고침했어요.'); });
+  $('admNewEventBtn').addEventListener('click', () => openEditor('new'));
+  $('admEditEventBtn').addEventListener('click', () => openEditor('edit'));
+  $('admEdCancel').addEventListener('click', () => { $('admEditor').hidden = true; });
+  $('admEditor').addEventListener('submit', saveEventEditor);
+  $('admExportBtn').addEventListener('click', exportXlsx);
+  $('admFilters').addEventListener('click', (ev) => {
+    const b = ev.target.closest('button[data-f]');
+    if (!b) return;
+    state.admin.filter = b.dataset.f;
+    $('admFilters').querySelectorAll('button').forEach((x) => {
+      const on = x === b;
+      x.classList.toggle('on', on);
+      x.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    renderAdminTable();
+  });
+  $('admSearch').addEventListener('input', () => { state.admin.query = $('admSearch').value; renderAdminTable(); });
+  $('adminModal').addEventListener('close', () => {
+    if (state.admin.unlocked && state.demo === false) refreshDataQuiet();
+    else if (state.admin.unlocked && state.demo) refreshDataQuiet();
+  });
+}
+
+/* ───────────────────────── 서버 연결 모달 ───────────────────────── */
+function openServerModal() {
+  if (state.demo) { showToast('예시 모드예요. 실제 서버 연결은 주소 끝의 ?demo=1 을 빼고 연 페이지에서 바꿀 수 있어요.', 3400); return; }
+  $('serverError').hidden = true;
+  $('serverUrl').value = lsGet(LS.api, '');
+  const dlg = $('serverModal');
+  if (!dlg.open) dlg.showModal();
+  setTimeout(() => { try { $('serverUrl').focus(); } catch (e) { /* ignore */ } }, 60);
+}
+function bindServerModal() {
+  $('serverForm').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const url = $('serverUrl').value.trim();
+    if (!validApi(url)) { $('serverError').textContent = '주소가 올바르지 않아요. .../exec 로 끝나는 Apps Script 웹 앱 주소를 넣어 주세요.'; $('serverError').hidden = false; return; }
+    lsSet(LS.api, url);
+    state.api = url;
+    $('serverModal').close();
+    showToast('서버 주소를 저장했어요. 명단을 다시 불러와요.');
+    await loadData();
+  });
+  $('serverReset').addEventListener('click', async () => {
+    try { localStorage.removeItem(LS.api); } catch (e) { /* ignore */ }
+    state.api = resolveApi();
+    $('serverModal').close();
+    showToast('기본 서버 주소로 되돌렸어요.');
+    await loadData();
+  });
+}
+
+/* ───────────────────────── 효과음 (Web Audio 합성) ───────────────────────── */
+const sfx = (function () {
+  let ctx = null, master = null;
+  function ensure() {
+    if (ctx) return ctx;
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    try {
+      ctx = new AC();
+      master = ctx.createGain();
+      master.gain.value = state.soundMuted ? 0 : 0.5;
+      master.connect(ctx.destination);
+    } catch (e) { ctx = null; }
+    return ctx;
+  }
+  function setMuted(m) { if (ctx && master) { try { master.gain.setTargetAtTime(m ? 0 : 0.5, ctx.currentTime, 0.02); } catch (e) { /* ignore */ } } }
+  function unlock() { const c = ensure(); if (c && c.state === 'suspended') { c.resume().catch(() => {}); } }
+  function tone(freq, t0, dur, opts) {
+    opts = opts || {};
+    const c = ensure(); if (!c || state.soundMuted) return;
+    try {
+      const o = c.createOscillator(); const g = c.createGain();
+      o.type = opts.type || 'triangle';
+      o.frequency.setValueAtTime(freq, t0);
+      if (opts.freqEnd) o.frequency.exponentialRampToValueAtTime(Math.max(30, opts.freqEnd), t0 + dur);
+      const gain = opts.gain || 0.16;
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.exponentialRampToValueAtTime(gain, t0 + (opts.attack || 0.012));
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+      o.connect(g); g.connect(master);
+      o.start(t0); o.stop(t0 + dur + 0.05);
+    } catch (e) { /* ignore */ }
+  }
+  let noiseBuf = null;
+  function noise(t0, dur, opts) {
+    opts = opts || {};
+    const c = ensure(); if (!c || state.soundMuted) return;
+    try {
+      if (!noiseBuf) {
+        noiseBuf = c.createBuffer(1, Math.floor(c.sampleRate * 1.2), c.sampleRate);
+        const d = noiseBuf.getChannelData(0);
+        for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+      }
+      const src = c.createBufferSource(); src.buffer = noiseBuf; src.loop = true;
+      const f = c.createBiquadFilter(); f.type = opts.type || 'bandpass'; f.Q.value = opts.q || 0.7;
+      f.frequency.setValueAtTime(opts.from || 800, t0);
+      f.frequency.exponentialRampToValueAtTime(Math.max(40, opts.to || 2000), t0 + dur);
+      const g = c.createGain();
+      const gain = opts.gain || 0.15;
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.exponentialRampToValueAtTime(gain, t0 + Math.min(0.05, dur * 0.25));
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+      src.connect(f); f.connect(g); g.connect(master);
+      src.start(t0); src.stop(t0 + dur + 0.05);
+    } catch (e) { /* ignore */ }
+  }
+  function play(name) {
+    const c = ensure(); if (!c) return;
+    if (c.state === 'suspended') c.resume().catch(() => {});
+    if (state.soundMuted) return;
+    const t = c.currentTime + 0.02;
+    if (name === 'enter') {
+      noise(t, 0.75, { gain: 0.12, from: 200, to: 900 });
+      tone(783.99, t + 0.38, 0.32, { type: 'sine', gain: 0.15 });
+      tone(1046.5, t + 0.52, 0.46, { type: 'sine', gain: 0.15 });
+      tone(1318.5, t + 0.64, 0.55, { type: 'triangle', gain: 0.09 });
+    } else if (name === 'attend') {
+      // 신나는 팡파르: 도-미-솔-도 상행 아르페지오 → 화음 → 반짝 고음 + 불꽃 소리
+      const notes = [[523.25, 0.0], [659.25, 0.11], [783.99, 0.22], [1046.5, 0.33]];
+      for (const [f, dt] of notes) {
+        tone(f, t + dt, 0.34, { type: 'triangle', gain: 0.22 });
+        tone(f * 2, t + dt, 0.2, { type: 'sine', gain: 0.055 });
+      }
+      for (const f of [523.25, 659.25, 783.99, 1046.5]) tone(f, t + 0.5, 1.15, { type: 'triangle', gain: 0.1, attack: 0.03 });
+      [1568, 2093, 2637, 3136].forEach((f, i) => tone(f, t + 0.76 + i * 0.11, 0.3, { type: 'sine', gain: 0.05 }));
+      for (const dt of [0.16, 0.75, 1.15]) {
+        noise(t + dt, 0.5, { gain: 0.2, from: 1800, to: 280, q: 0.6, type: 'lowpass' });
+        tone(110, t + dt, 0.24, { type: 'sine', gain: 0.24, freqEnd: 48 });
+      }
+    } else if (name === 'absent') {
+      // 경쾌한 퇴근 멜로디 + 휘익 + 보잉 + 딩동
+      noise(t, 0.5, { gain: 0.13, from: 1600, to: 320, q: 0.7 });
+      const seq = [[659.25, 0.0], [783.99, 0.12], [880.0, 0.24], [1046.5, 0.36], [1174.7, 0.48], [1318.5, 0.60]];
+      for (const [f, dt] of seq) {
+        tone(f, t + dt, 0.2, { type: 'square', gain: 0.055 });
+        tone(f, t + dt, 0.22, { type: 'triangle', gain: 0.16 });
+      }
+      for (const f of [659.25, 783.99, 987.77, 1318.5]) tone(f, t + 0.62, 0.6, { type: 'triangle', gain: 0.065, attack: 0.02 });
+      tone(280, t + 0.96, 0.28, { type: 'sine', gain: 0.17, freqEnd: 150 });
+      tone(2093, t + 1.06, 0.16, { type: 'sine', gain: 0.065 });
+      tone(2637, t + 1.21, 0.2, { type: 'sine', gain: 0.065 });
+    } else if (name === 'click') {
+      tone(880, t, 0.08, { type: 'sine', gain: 0.045 });
+    }
+  }
+  return { play, unlock, setMuted, ensure };
+})();
+
+function updateSoundBtn() {
+  const b = $('soundBtn');
+  b.textContent = state.soundMuted ? '🔇' : '🔊';
+  b.setAttribute('aria-pressed', state.soundMuted ? 'false' : 'true');
+  b.title = state.soundMuted ? '효과음 켜기' : '효과음 끄기';
+}
+
+/* ───────────────────────── 폭죽 · 컨페티 (2D 캔버스) ───────────────────────── */
+const fx = (function () {
+  const cv = $('fxCanvas');
+  const ctx = cv.getContext('2d');
+  let W = 0, H = 0, dpr = 1;
+  let raf = 0, running = false, mode = '', startT = 0, duration = 0, lastT = 0;
+  let parts = [], rockets = [], confetti = [], stars = [], nextLaunch = 0, launchUntil = 0, spawnAcc = 0;
+  const PAL_ATTEND = ['#ffd86b', '#ffe89a', '#ff8f7a', '#7dffb0', '#8ce7ff', '#ffffff', '#ffb347', '#ff7ab8'];
+  const PAL_DEPART = ['#ffd27a', '#ff9a5c', '#b18cff', '#8be9ff', '#ff8fd0', '#ffffff'];
+  const rnd = (a, b) => a + Math.random() * (b - a);
+
+  function resize() {
+    dpr = Math.min(2, window.devicePixelRatio || 1);
+    W = window.innerWidth; H = window.innerHeight;
+    cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  function stop() {
+    running = false; cancelAnimationFrame(raf);
+    parts = []; rockets = []; confetti = []; stars = [];
+    ctx.clearRect(0, 0, W, H);
+  }
+  function celebrate() {
+    resize();
+    stop();
+    mode = 'attend'; duration = 6.2; launchUntil = 4.1; nextLaunch = 0;
+    for (let i = 0; i < 150; i++) {
+      confetti.push({
+        x: rnd(0, W), y: rnd(-H * 0.6, -10), vx: rnd(-40, 40), vy: rnd(120, 260),
+        w: rnd(6, 12), h: rnd(8, 15), rot: rnd(0, Math.PI * 2), vr: rnd(-6, 6),
+        color: PAL_ATTEND[Math.floor(rnd(0, PAL_ATTEND.length))], sway: rnd(0, 6.28), swaySp: rnd(1.5, 3.5),
+      });
+    }
+    startT = performance.now(); lastT = 0; running = true;
+    raf = requestAnimationFrame(loop);
+  }
+  function depart() {
+    resize();
+    stop();
+    mode = 'absent'; duration = 4.8; spawnAcc = 0;
+    for (let i = 0; i < 4; i++) {
+      stars.push({ x: rnd(W * 0.1, W * 0.9), y: rnd(H * 0.05, H * 0.35), vx: rnd(-420, 420), vy: rnd(-120, 160), life: rnd(0.5, 0.9), max: 0.9, len: rnd(60, 130) });
+    }
+    startT = performance.now(); lastT = 0; running = true;
+    raf = requestAnimationFrame(loop);
+  }
+  function explode(x, y) {
+    const n = Math.floor(rnd(85, 140));
+    const col = PAL_ATTEND[Math.floor(rnd(0, PAL_ATTEND.length))];
+    const col2 = PAL_ATTEND[Math.floor(rnd(0, PAL_ATTEND.length))];
+    const ring = Math.random() < 0.35;
+    for (let i = 0; i < n; i++) {
+      const a = (Math.PI * 2 * i) / n + rnd(-0.05, 0.05);
+      const sp = ring ? rnd(230, 320) : rnd(80, 500);
+      parts.push({
+        x, y, px: x, py: y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp,
+        life: rnd(1.05, 1.9), max: 1.9, size: rnd(2.1, 3.8),
+        color: Math.random() < 0.72 ? col : col2,
+      });
+    }
+    parts.push({ x, y, px: x, py: y, vx: 0, vy: 0, life: 0.3, max: 0.3, size: 42, color: '#ffffff', flash: true });
+  }
+  function drawStar(x, y, r, rot) {
+    ctx.beginPath();
+    for (let i = 0; i < 10; i++) {
+      const rr = i % 2 === 0 ? r : r * 0.45;
+      const a = rot + (Math.PI / 5) * i - Math.PI / 2;
+      const px = x + Math.cos(a) * rr, py = y + Math.sin(a) * rr;
+      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    }
+    ctx.closePath(); ctx.fill();
+  }
+  function updateAttend(dt, el) {
+    // 로켓 발사
+    const nowMs = performance.now();
+    if (el < launchUntil && nowMs >= nextLaunch) {
+      nextLaunch = nowMs + rnd(170, 340);
+      const x = rnd(W * 0.1, W * 0.9);
+      const targetY = rnd(H * 0.14, H * 0.46);
+      const rise = 0.62 + Math.random() * 0.2;
+      const gg = 420;
+      const dist = H + 8 - targetY;
+      const vy0 = -(dist / rise + 0.5 * gg * rise);
+      rockets.push({ x, y: H + 8, px: x, py: H + 8, vx: rnd(-30, 30), vy: vy0, targetY, color: PAL_ATTEND[Math.floor(rnd(0, PAL_ATTEND.length))] });
+    }
+    for (const r of rockets) {
+      r.px = r.x; r.py = r.y;
+      r.vy += 420 * dt; r.x += r.vx * dt; r.y += r.vy * dt;
+      if (r.y <= r.targetY || r.vy > -40) { r.dead = true; explode(r.x, r.y); }
+    }
+    rockets = rockets.filter((r) => !r.dead);
+    // 파티클
+    ctx.lineCap = 'round';
+    for (const p of parts) {
+      p.life -= dt;
+      p.px = p.x; p.py = p.y;
+      const k = Math.exp(-1.9 * dt);
+      p.vx *= k; p.vy = p.vy * k + 150 * dt;
+      p.x += p.vx * dt; p.y += p.vy * dt;
+      const f = Math.max(0, p.life / p.max);
+      if (p.flash) {
+        const gr = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.size * 2.6 * (1 - f * 0.5));
+        gr.addColorStop(0, `rgba(255,255,255,${0.85 * f})`);
+        gr.addColorStop(0.4, `rgba(255,236,170,${0.4 * f})`);
+        gr.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.fillStyle = gr;
+        ctx.beginPath(); ctx.arc(p.x, p.y, p.size * 2.6, 0, Math.PI * 2); ctx.fill();
+        continue;
+      }
+      ctx.globalAlpha = Math.min(1, f * 1.5);
+      ctx.strokeStyle = p.color; ctx.fillStyle = p.color;
+      ctx.lineWidth = p.size * (0.5 + f * 0.7);
+      const seg = Math.hypot(p.x - p.px, p.y - p.py);
+      if (seg > 1 && seg < 48) { ctx.beginPath(); ctx.moveTo(p.px, p.py); ctx.lineTo(p.x, p.y); ctx.stroke(); }
+      // 은은한 번짐(큰 반투명 원) + 밝은 알갱이 — shadowBlur 대신 가벼운 2원 그리기(느린 기기에서도 부드럽게)
+      ctx.globalAlpha = Math.min(1, f * 0.5);
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.size * 2.1, 0, Math.PI * 2); ctx.fill();
+      ctx.globalAlpha = Math.min(1, f * 1.5);
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.size * 0.78, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+    parts = parts.filter((p) => p.life > 0);
+    // 로켓 꼬리
+    for (const r of rockets) {
+      ctx.globalAlpha = 0.9;
+      ctx.strokeStyle = r.color; ctx.fillStyle = r.color; ctx.lineWidth = 3;
+      const rseg = Math.hypot(r.x - r.px, r.y - r.py);
+      if (rseg < 70) { ctx.beginPath(); ctx.moveTo(r.px, r.py); ctx.lineTo(r.x, r.y); ctx.stroke(); }
+      ctx.beginPath(); ctx.arc(r.x, r.y, 2.6, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+    // 컨페티
+    for (const c of confetti) {
+      c.sway += c.swaySp * dt;
+      c.x += (c.vx + Math.sin(c.sway) * 42) * dt; c.y += c.vy * dt; c.rot += c.vr * dt;
+      ctx.save(); ctx.translate(c.x, c.y); ctx.rotate(c.rot);
+      ctx.globalAlpha = 0.95;
+      ctx.fillStyle = c.color;
+      ctx.fillRect(-c.w / 2, -c.h / 2, c.w, c.h * (0.55 + 0.45 * Math.abs(Math.cos(c.rot * 0.9))));
+      ctx.restore();
+    }
+    ctx.globalAlpha = 1;
+    confetti = confetti.filter((c) => c.y < H + 30);
+  }
+  function updateDepart(dt, el) {
+    // 별똥별
+    for (const s of stars) {
+      s.life -= dt; s.x += s.vx * dt; s.y += s.vy * dt;
+      const f = Math.max(0, s.life / s.max);
+      ctx.globalAlpha = f;
+      const g = ctx.createLinearGradient(s.x, s.y, s.x - s.vx * 0.22, s.y - s.vy * 0.22);
+      g.addColorStop(0, '#ffffff'); g.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.strokeStyle = g; ctx.lineWidth = 2.4; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(s.x, s.y); ctx.lineTo(s.x - s.vx * 0.22, s.y - s.vy * 0.22); ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+    stars = stars.filter((s) => s.life > 0);
+    // 노을빛 반짝이 + 별 컨페티가 천천히 흩날림
+    spawnAcc += dt;
+    while (spawnAcc > 0.011) {
+      spawnAcc -= 0.011;
+      confetti.push({
+        x: rnd(0, W), y: H + 12, vx: rnd(-30, 30), vy: -rnd(80, 210),
+        w: rnd(9, 16), h: rnd(9, 16), rot: rnd(0, Math.PI * 2), vr: rnd(-3, 3),
+        color: PAL_DEPART[Math.floor(rnd(0, PAL_DEPART.length))], sway: rnd(0, 6.28), swaySp: rnd(1, 2.6),
+        twinkle: rnd(0, 6.28), isStar: Math.random() < 0.55, life: rnd(1.8, 2.9), max: 2.9,
+      });
+    }
+    for (const c of confetti) {
+      c.sway += c.swaySp * dt; c.twinkle += dt * 5;
+      c.x += (c.vx + Math.sin(c.sway) * 30) * dt; c.y += c.vy * dt; c.rot += c.vr * dt;
+      if (c.life !== undefined) { c.life -= dt; if (c.life <= 0) c.dead = true; }
+      const f = c.life !== undefined ? Math.max(0, Math.min(1, c.life / c.max * 1.6)) : 1;
+      ctx.save(); ctx.translate(c.x, c.y); ctx.rotate(c.rot);
+      ctx.globalAlpha = f * (0.65 + 0.35 * Math.sin(c.twinkle));
+      ctx.fillStyle = c.color;
+      if (c.isStar) drawStar(0, 0, c.w, 0); else ctx.fillRect(-c.w / 2, -c.h / 2, c.w, c.h);
+      ctx.restore();
+    }
+    ctx.globalAlpha = 1;
+    confetti = confetti.filter((c) => !c.dead && c.y > -30);
+  }
+  function loop(t) {
+    if (!running) return;
+    raf = requestAnimationFrame(loop);
+    // 느린 기기에서도 벽시계 시간에 맞춰 터지도록 dt 상한을 넉넉히 둔다
+    const dt = Math.min(0.25, (t - (lastT || t)) / 1000);
+    lastT = t;
+    const el = (t - startT) / 1000;
+    ctx.clearRect(0, 0, W, H);
+    if (mode === 'attend') updateAttend(dt, el); else updateDepart(dt, el);
+    if (el > duration) stop();
+  }
+  return { celebrate, depart, stop, resize, debug: () => ({ running, mode, parts: parts.length, rockets: rockets.length, confetti: confetti.length, stars: stars.length, elapsed: running ? (performance.now() - startT) / 1000 : 0 }) };
+})();
+
+/* ───────────────────────── 서버 모달 · 공통 바인딩 ───────────────────────── */
+function bindCommon() {
+  // [data-close] 버튼 → 가장 가까운 dialog 닫기
+  document.querySelectorAll('[data-close]').forEach((b) => {
+    b.addEventListener('click', () => {
+      const el = $(b.dataset.close);
+      if (el && el.tagName === 'DIALOG' && el.open) el.close();
+    });
+  });
+  $('soundBtn').addEventListener('click', () => {
+    state.soundMuted = !state.soundMuted;
+    lsSet(LS.sound, state.soundMuted ? '1' : '0');
+    sfx.unlock();
+    sfx.setMuted(state.soundMuted);
+    updateSoundBtn();
+    if (!state.soundMuted) sfx.play('click');
+  });
+  $('statusRefresh').addEventListener('click', async () => {
+    await refreshDataQuiet();
+    renderStatusModal();
+    showToast('최신 현황으로 새로고침했어요.');
+  });
+  window.addEventListener('resize', () => {
+    if (lobby) lobby.resize();
+    fx.resize();
+  });
+  window.addEventListener('orientationchange', () => setTimeout(() => { if (lobby) lobby.resize(); fx.resize(); }, 120));
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { keys.clear(); for (const k of Object.keys(padState)) padState[k] = false; updateInput(); }
+  });
+}
+
+/* ───────────────────────── 시작 ───────────────────────── */
+window.__manmanse = {
+  state,
+  fx, sfx,
+  get lobby() { return lobby; },
+  getDebug() {
+    return {
+      stage: state.stage, busy: state.busy, demo: state.demo, ready: state.ready,
+      event: state.event ? { eventId: state.event.eventId, title: state.event.title, dateText: state.event.dateText, example: state.event.example } : null,
+      counts: state.data ? state.data.counts : null,
+      staffCount: state.staff.length,
+      selected: state.selected ? { staffId: state.selected.staffId, name: state.selected.name } : null,
+      phone4: state.phone4 ? '****' : '', myChoice: state.myChoice, myStatus: state.myStatus,
+      admin: { unlocked: state.admin.unlocked, eventId: state.admin.eventId, filter: state.admin.filter, query: state.admin.query, hasData: !!state.admin.data },
+      lobby: lobby ? lobby.getDebug() : null,
+    };
+  },
+};
+
+async function boot() {
+  updateSoundBtn();
+  fx.resize();
+  applyGenderChips();
+  state.gender = state.gender === '남' ? '남' : '여';
+  bindGate();
+  bindPhoneModal();
+  bindResult();
+  bindControls();
+  bindAdmin();
+  bindServerModal();
+  bindCommon();
+
+  if (state.demo) $('gateDemo').hidden = true;
+  state.api = resolveApi();
+
+  try {
+    lobby = createLobbyScene($('scene'), {
+      logoUrl: './assets/mancheon-logo.png',
+      onArriveDoor: (kind) => requestChoice(kind),
+    });
+  } catch (err) {
+    console.error('[manmanse] 3D 시작 실패', err);
+    $('loadingText').textContent = '3D 로비를 시작하지 못했어요. 브라우저가 WebGL을 지원하는지 확인해 주세요.';
+    return;
+  }
+  $('loading').hidden = true;
+
+  await loadData();
+}
+
+boot();
