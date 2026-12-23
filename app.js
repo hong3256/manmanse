@@ -1,8 +1,8 @@
 /* 만천초 3D 참석/불참 문 — manmanse
  * 입장 게이트(이름 검색 + 선택적 휴대폰 뒷 4자리) → 3D 로비(참석문/불참문) → 기록/연출 → 관리자(현황 · 엑셀 · 모임 관리)
- * 데이터: 기존 만천초_모임_참석여부_DB / Apps Script v1.1.0 (만천초 모임 참석 조사와 같은 서버)
+ * 데이터: 기존 만천초_모임_참석여부_DB / Apps Script v1.3.0 (만천초 모임 참석 조사와 같은 서버)
  */
-import { createLobbyScene } from './scene3d.js';
+import { createLobbyScene } from './scene3d.js?v=20261223a';
 
 /* ───────────────────────── 설정 ───────────────────────── */
 const DEFAULT_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbzccxcfrQB3tItBW-qro_NZJDCfMjcQOM_w7Z9qz9W8XFm6wGE7B3hCmW53PwPSBOCrMA/exec';
@@ -43,7 +43,7 @@ const state = {
   stage: 'gate', busy: false, pendingKind: null, phonePurpose: 'choose',
   myChoice: null, myStatus: null,
   soundMuted: lsGet(LS.sound, '0') === '1',
-  admin: { unlocked: false, pin: '', data: null, eventId: '', filter: 'all', query: '', editMode: '' },
+  admin: { unlocked: false, pin: '', data: null, eventId: '', filter: 'all', query: '', editMode: '', staffEditId: '' },
 };
 let lobby = null;
 
@@ -113,27 +113,39 @@ function demoLoad() {
   return { events: DEMO_EVENTS.map((e) => JSON.parse(JSON.stringify(e))), responses: {} };
 }
 function demoSave(s) { lsSet(LS.demoStore, JSON.stringify(s)); }
+/** 예시 모드 직원 명단 — 브라우저(localStorage)에만 있고, 관리자가 추가·수정할 수 있다. */
+function demoStaff(store) {
+  if (!Array.isArray(store.staff) || !store.staff.length) {
+    store.staff = DEMO_STAFF.map((s) => ({ staffId: s.staffId, name: s.name, role: s.role, active: true, phoneLast4: '' }));
+  }
+  return store.staff;
+}
+function demoActiveStaff(store) { return demoStaff(store).filter((s) => s.active !== false); }
+function demoHasPhone4(s) { return /^\d{4}$/.test(String((s && s.phoneLast4) || '')); }
 function demoCounts(eventId, store) {
   const rm = store.responses[eventId] || {};
+  const list = demoActiveStaff(store);
   let attend = 0, absent = 0, pending = 0;
-  for (const s of DEMO_STAFF) {
+  for (const s of list) {
     const r = rm[s.staffId];
     if (r && r.status === 'attend') attend++;
     else if (r && r.status === 'absent') absent++;
     else pending++;
   }
-  return { attend, absent, pending, total: DEMO_STAFF.length };
+  return { attend, absent, pending, total: list.length };
 }
 function demoResponses(eventId, store) {
   const rm = store.responses[eventId] || {};
+  const list = demoStaff(store);
   return Object.keys(rm).map((id) => {
-    const s = DEMO_STAFF.find((x) => x.staffId === id);
+    const s = list.find((x) => x.staffId === id);
     const r = rm[id];
     return { staffId: id, name: s ? s.name : id, status: r.status, memo: r.memo || '', updatedAt: r.updatedAt };
   });
 }
 function demoGet(eventId) {
   const store = demoLoad();
+  const active = demoActiveStaff(store);
   const events = store.events
     .map((e) => Object.assign({}, e, { counts: demoCounts(e.eventId, store) }))
     .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
@@ -143,8 +155,9 @@ function demoGet(eventId) {
   if (!ev) ev = open[0] || events[0] || null;
   const out = {
     ok: true, demo: true, version: 'demo', events, event: ev,
-    counts: ev ? ev.counts : { attend: 0, absent: 0, pending: DEMO_STAFF.length, total: DEMO_STAFF.length },
-    staff: DEMO_STAFF.slice(), listVisible: !!(ev && ev.showListToAll), responses: [],
+    counts: ev ? ev.counts : { attend: 0, absent: 0, pending: active.length, total: active.length },
+    staff: active.map((s) => ({ staffId: s.staffId, name: s.name, role: s.role })),
+    listVisible: !!(ev && ev.showListToAll), responses: [],
   };
   if (ev && ev.showListToAll) out.responses = demoResponses(ev.eventId, store);
   return out;
@@ -157,10 +170,13 @@ function demoPost(body) {
     const ev = store.events.find((e) => e.eventId === body.eventId);
     if (!ev) return fail('EVENT_NOT_FOUND', '모임을 찾지 못했습니다.');
     if (ev.status !== 'open') return fail('EVENT_CLOSED', '이 모임은 마감되었습니다.');
-    const person = DEMO_STAFF.find((s) => s.staffId === body.staffId);
+    const person = demoStaff(store).find((s) => s.staffId === body.staffId);
     if (!person) return fail('STAFF_NOT_FOUND', '명단에서 찾을 수 없는 번호입니다.');
+    if (person.active === false) return fail('STAFF_INACTIVE', '현재 명단에서 비활성으로 표시된 직원입니다.');
     if (body.status !== 'attend' && body.status !== 'absent') return fail('BAD_REQUEST', '참석 또는 불참을 골라 주세요.');
-    if (!/^\d{4}$/.test(String(body.phoneLast4 || ''))) return fail('PHONE_REQUIRED', '본인 확인을 위해 휴대폰 뒷 4자리를 입력해 주세요.');
+    const p4 = String(body.phoneLast4 || '').replace(/\D/g, '').slice(-4);
+    if (!/^\d{4}$/.test(p4)) return fail('PHONE_REQUIRED', '본인 확인을 위해 휴대폰 뒷 4자리를 입력해 주세요.');
+    if (demoHasPhone4(person) && p4 !== person.phoneLast4) return fail('PHONE_MISMATCH', '휴대폰 뒷 4자리가 맞지 않습니다. 다시 확인해 주세요.');
     store.responses[ev.eventId] = store.responses[ev.eventId] || {};
     const prev = store.responses[ev.eventId][person.staffId];
     const rec = { staffId: person.staffId, name: person.name, status: body.status, memo: String(body.memo || '').slice(0, 120), updatedAt: now };
@@ -177,8 +193,64 @@ function demoPost(body) {
     const ev = base.event;
     return {
       ok: true, events: base.events, event: ev || null, counts: ev ? ev.counts : base.counts,
-      staff: DEMO_STAFF.map((s) => Object.assign({ active: true }, s)),
+      staff: demoStaff(store).map((s) => ({ staffId: s.staffId, name: s.name, role: s.role || '', active: s.active !== false, hasPhone4: demoHasPhone4(s) })),
       responses: ev ? demoResponses(ev.eventId, store) : [], lists: {},
+    };
+  }
+  if (body.action === 'adminResetResponse') {
+    if (String(body.pin) !== '0000') return fail('PIN_MISMATCH', '비밀번호가 맞지 않습니다.');
+    const ev = store.events.find((e) => e.eventId === body.eventId);
+    if (!ev) return fail('EVENT_NOT_FOUND', '모임을 찾지 못했습니다.');
+    const rm = store.responses[ev.eventId] || {};
+    const had = Object.prototype.hasOwnProperty.call(rm, body.staffId);
+    delete rm[body.staffId];
+    store.responses[ev.eventId] = rm;
+    demoSave(store);
+    return { ok: true, removed: had ? 1 : 0 };
+  }
+  if (body.action === 'adminResetAllResponses') {
+    if (String(body.pin) !== '0000') return fail('PIN_MISMATCH', '비밀번호가 맞지 않습니다.');
+    const ev = store.events.find((e) => e.eventId === body.eventId);
+    if (!ev) return fail('EVENT_NOT_FOUND', '모임을 찾지 못했습니다.');
+    const rm = store.responses[ev.eventId] || {};
+    const n = Object.keys(rm).length;
+    store.responses[ev.eventId] = {};
+    demoSave(store);
+    return { ok: true, removedCount: n };
+  }
+  if (body.action === 'adminSaveStaff') {
+    if (String(body.pin) !== '0000') return fail('PIN_MISMATCH', '비밀번호가 맞지 않습니다.');
+    const staffList = demoStaff(store);
+    const name = String(body.name || '').trim().slice(0, 30);
+    if (!name) return fail('BAD_REQUEST', '직원 이름을 넣어 주세요.');
+    const role = String(body.role || '').trim().slice(0, 60);
+    const active = body.active === undefined || body.active === null || body.active === '' ? true : !!body.active;
+    const staffId = String(body.staffId || '').trim();
+    const phoneText = String(body.phoneLast4 === undefined || body.phoneLast4 === null ? '' : body.phoneLast4).trim();
+    const phoneGiven = phoneText !== '';
+    const phoneDigits = phoneText.replace(/\D/g, '');
+    if (phoneGiven && !/^\d{4}$/.test(phoneDigits)) return fail('PHONE_INVALID', '휴대폰 뒷 4자리는 숫자 4자리로 넣어 주세요.');
+    if (!staffId && !phoneGiven) return fail('PHONE_REQUIRED', '새 직원을 등록할 때 휴대폰 뒷 4자리(숫자 4자리)를 넣어 주세요.');
+    let saved;
+    if (staffId) {
+      const person = staffList.find((s) => s.staffId === staffId);
+      if (!person) return fail('STAFF_NOT_FOUND', '수정할 직원을 찾지 못했습니다.');
+      Object.assign(person, { name, role, active, phoneLast4: phoneGiven ? phoneDigits : (person.phoneLast4 || '') });
+      saved = person;
+    } else {
+      let max = 0;
+      staffList.forEach((s) => { const m = /^S(\d+)$/.exec(s.staffId); if (m) max = Math.max(max, parseInt(m[1], 10)); });
+      let n = max + 1;
+      let id = 'S' + ('000' + n).slice(-3);
+      while (staffList.some((s) => s.staffId === id)) { n++; id = 'S' + ('000' + n).slice(-3); }
+      saved = { staffId: id, name, role, active, phoneLast4: phoneDigits };
+      staffList.push(saved);
+    }
+    demoSave(store);
+    return {
+      ok: true, created: !staffId,
+      staff: { staffId: saved.staffId, name: saved.name, role: saved.role, active: saved.active, hasPhone4: demoHasPhone4(saved) },
+      staffCount: demoActiveStaff(store).length,
     };
   }
   if (body.action === 'adminSaveEvent') {
@@ -772,12 +844,12 @@ function showResult(kind) {
     $('resTag').textContent = '⭕ 참석문';
     $('resTitle').textContent = `환영합니다! ${person.name}님 🎉`;
     $('resLead').textContent = '탁월한 선택입니다! 함께해 주셔서 감사해요!';
-    $('resBig').hidden = true; $('resBig').textContent = '';
+    $('resBig').hidden = true; $('resBig').innerHTML = '';
   } else {
     $('resTag').textContent = '❌ 불참문';
     $('resTitle').textContent = '다음번에는 함께 해주실꺼죠~~';
     $('resLead').textContent = `${person.name}님, 오늘 하루도 수고 많으셨어요!`;
-    $('resBig').textContent = '와~~ 퇴근이다! 🏃💨';
+    $('resBig').innerHTML = '<img class="res-lobster" src="./assets/lobster.png" alt="맛있는 랍스터" width="600" height="600" draggable="false">';
     $('resBig').hidden = false;
   }
   $('resRetry').hidden = true;
@@ -978,6 +1050,8 @@ function renderAdmin() {
   $('admCards').innerHTML = statCardsHtml(c);
   $('admExportBtn').disabled = !ev;
   $('admEditEventBtn').disabled = !ev;
+  $('admResetAllBtn').disabled = !ev;
+  renderAdminStaff();
   renderAdminTable();
 }
 function renderAdminTable() {
@@ -1000,8 +1074,150 @@ function renderAdminTable() {
         <td><span class="st ${r.status}">${r.status === 'attend' ? '⭕ 참석' : r.status === 'absent' ? '❌ 불참' : '⏳ 미응답'}</span></td>
         <td>${esc(shortTime(r.updatedAt))}</td>
         <td>${esc(r.memo || '')}</td>
+        <td>${r.status === 'pending' ? '' : `<button type="button" class="adm-mini danger" data-reset-staff="${esc(r.staffId)}" data-reset-name="${esc(r.name)}">초기화</button>`}</td>
       </tr>`).join('')
-    : '<tr><td colspan="6" class="adm-empty">해당하는 사람이 없어요.</td></tr>';
+    : '<tr><td colspan="7" class="adm-empty">해당하는 사람이 없어요.</td></tr>';
+}
+
+/* 응답 초기화 — Apps Script(v1.3.0) adminResetResponse / adminResetAllResponses */
+async function resetStaffResponse(staffId, name) {
+  const a = state.admin, d = a.data;
+  const ev = d && d.event;
+  if (!ev || !ev.eventId) { showAdmToast('초기화할 모임이 없어요.', true); return; }
+  const label = name || '이 직원';
+  let yes = false;
+  try { yes = window.confirm(`${label}님의 응답을 미응답으로 초기화할까요?`); } catch (e) { yes = false; }
+  if (!yes) return;
+  const body = { action: 'adminResetResponse', pin: a.pin, eventId: ev.eventId, staffId };
+  try {
+    let r;
+    if (state.demo) r = demoPost(body);
+    else r = await apiPost(body);
+    if (!r || !r.ok) throw apiFail(r);
+    showAdmToast(`${label}님의 응답을 미응답으로 초기화했어요.`);
+    await refreshAdmin();
+    await refreshDataQuiet();
+  } catch (err) {
+    showAdmToast('초기화하지 못했어요: ' + (err.message || '오류'), true);
+  }
+}
+async function resetAllResponses() {
+  const a = state.admin, d = a.data;
+  const ev = d && d.event;
+  if (!ev || !ev.eventId) { showAdmToast('초기화할 모임이 없어요.', true); return; }
+  let yes = false;
+  try { yes = window.confirm('현재 모임의 참석/불참 응답 전체를 미응답으로 초기화할까요? (되돌릴 수 없습니다)'); } catch (e) { yes = false; }
+  if (!yes) return;
+  const body = { action: 'adminResetAllResponses', pin: a.pin, eventId: ev.eventId };
+  try {
+    let r;
+    if (state.demo) r = demoPost(body);
+    else r = await apiPost(body);
+    if (!r || !r.ok) throw apiFail(r);
+    const n = r && typeof r.removedCount === 'number' ? r.removedCount : null;
+    showAdmToast(n !== null ? `응답 ${n}건을 미응답으로 초기화했어요.` : '모든 응답을 미응답으로 초기화했어요.');
+    await refreshAdmin();
+    await refreshDataQuiet();
+  } catch (err) {
+    showAdmToast('전체 초기화하지 못했어요: ' + (err.message || '오류'), true);
+  }
+}
+
+/* 직원 명단 관리 — 기존 만천초 모임 참석 조사 Apps Script(v1.2.0) adminGet / adminSaveStaff 와 같은 규격 */
+function renderAdminStaff() {
+  const d = state.admin.data;
+  if (!d) return;
+  const staff = d.staff || [];
+  const activeN = staff.filter((s) => s.active).length;
+  const withPhone = staff.filter((s) => s.hasPhone4 === true).length;
+  const noPhone = staff.filter((s) => s.hasPhone4 === false).length;
+  $('admStaffSummary').textContent = staff.length
+    ? `전체 ${staff.length}명 · 재직 ${activeN}명 · 휴대폰 뒷 4자리 등록 ${withPhone}명${noPhone ? ` · 미등록 ${noPhone}명` : ''}`
+    : '등록된 직원이 없어요';
+  $('admStaffList').innerHTML = staff.length
+    ? staff.map((s) => {
+      const badges = [];
+      if (s.active === false) badges.push('<span class="adm-badge off">비활성</span>');
+      if (s.hasPhone4 === false) badges.push('<span class="adm-badge warn" title="✏️ 수정을 눌러 휴대폰 뒷 4자리를 넣으면 본인 확인이 켜져요.">뒷4자리 미등록</span>');
+      return `<li class="adm-staff-item">
+          <div class="adm-staff-main"><b>${esc(s.name)}</b><span class="adm-staff-role">${esc(s.role || '')}</span>${badges.join('')}</div>
+          <button type="button" class="adm-mini" data-staff-edit="${esc(s.staffId)}">✏️ 수정</button>
+        </li>`;
+    }).join('')
+    : '<li class="adm-empty">직원이 없어요. 위의 “👥 직원 추가”로 첫 직원을 넣어 보세요.</li>';
+}
+function openStaffEditor(mode, staffId) {
+  const a = state.admin, d = a.data;
+  const s = mode === 'edit' && staffId ? ((d && d.staff) || []).find((x) => x.staffId === staffId) : null;
+  a.staffEditId = s ? s.staffId : '';
+  $('admStErr').hidden = true;
+  if (s) {
+    $('admStaffHeading').textContent = '✏️ 직원 정보 수정';
+    $('admStName').value = s.name || '';
+    $('admStRole').value = s.role || '';
+    $('admStPhone4').value = '';
+    $('admStPhone4').placeholder = '바꿀 때만 입력';
+    $('admStPhoneMark').style.display = 'none';
+    $('admStPhoneHint').textContent = s.hasPhone4 === false
+      ? '아직 뒷 4자리가 없어요. 지금 넣으면 입장할 때 본인 확인을 하게 돼요.'
+      : '등록된 뒷 4자리는 그대로 둬요. 바꿀 때만 숫자 4자리를 새로 넣으세요.';
+    $('admStActive').checked = s.active !== false;
+  } else {
+    $('admStaffHeading').textContent = '👥 새 직원 추가';
+    $('admStName').value = '';
+    $('admStRole').value = '';
+    $('admStPhone4').value = '';
+    $('admStPhone4').placeholder = '숫자 4자리';
+    $('admStPhoneMark').style.display = '';
+    $('admStPhoneHint').textContent = '본인 확인에 쓰여요. 새 직원을 추가할 때는 휴대폰 뒷 4자리(숫자 4자리)가 꼭 필요해요.';
+    $('admStActive').checked = true;
+  }
+  $('admStaffEditor').hidden = false;
+  $('admStName').focus();
+  try { $('admStaffEditor').scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } catch (e) { /* ignore */ }
+}
+async function saveStaffEditor(ev) {
+  ev.preventDefault();
+  const a = state.admin;
+  const msg = (t, focusId) => {
+    $('admStErr').textContent = t; $('admStErr').hidden = false;
+    if (focusId) { try { $(focusId).focus(); } catch (e) { /* ignore */ } }
+  };
+  const name = $('admStName').value.trim();
+  if (!name) { msg('직원 이름을 넣어 주세요.', 'admStName'); return; }
+  const editId = a.staffEditId || '';
+  const phoneRaw = $('admStPhone4').value.trim();
+  const phone4 = phoneRaw.replace(/\D/g, '');
+  if (!editId && phone4.length !== 4) { msg('새 직원을 추가할 때는 휴대폰 뒷 4자리(숫자 4자리)를 넣어 주세요.', 'admStPhone4'); return; }
+  if (editId && phoneRaw && phone4.length !== 4) { msg('휴대폰 뒷 4자리는 숫자 4자리로 넣어 주세요.', 'admStPhone4'); return; }
+  $('admStErr').hidden = true;
+  const body = {
+    action: 'adminSaveStaff', pin: a.pin, staffId: editId,
+    name, role: $('admStRole').value.trim(), active: $('admStActive').checked, phoneLast4: phone4,
+  };
+  $('admStSave').disabled = true;
+  try {
+    let r;
+    if (state.demo) r = demoPost(body);
+    else r = await apiPost(body);
+    if (!r || !r.ok) throw apiFail(r);
+    $('admStaffEditor').hidden = true;
+    a.staffEditId = '';
+    if (r.staff && r.staff.hasPhone4 === undefined) {
+      showAdmToast('직원은 저장했지만 휴대폰 뒷 4자리는 저장되지 않았어요. Apps Script(Code.gs)를 새 버전(v1.2.0 이상)으로 다시 배포해 주세요.', true);
+    } else if (r.staff && r.staff.hasPhone4 === false) {
+      showAdmToast((r.created ? `직원 “${name}” 님을 추가했어요. ` : `직원 “${name}” 님의 정보를 고쳤어요. `) + '휴대폰 뒷 4자리는 아직 비어 있어요.', true);
+    } else {
+      showAdmToast(r.created ? `직원 “${name}” 님을 추가했어요.` : `직원 “${name}” 님의 정보를 고쳤어요.`);
+    }
+    await refreshAdmin();
+    await refreshDataQuiet(); // 입장 게이트 이름 목록에 바로 반영
+  } catch (err) {
+    $('admStErr').textContent = '저장하지 못했어요: ' + (err.message || '오류');
+    $('admStErr').hidden = false;
+  } finally {
+    $('admStSave').disabled = false;
+  }
 }
 
 /* 모임 등록/수정 편집기 */
@@ -1162,7 +1378,25 @@ function bindAdmin() {
   $('admEditEventBtn').addEventListener('click', () => openEditor('edit'));
   $('admEdCancel').addEventListener('click', () => { $('admEditor').hidden = true; });
   $('admEditor').addEventListener('submit', saveEventEditor);
+  $('admNewStaffBtn').addEventListener('click', () => openStaffEditor('new'));
+  $('admStCancel').addEventListener('click', () => { $('admStaffEditor').hidden = true; state.admin.staffEditId = ''; });
+  $('admStaffEditor').addEventListener('submit', saveStaffEditor);
+  $('admStPhone4').addEventListener('input', () => {
+    const el = $('admStPhone4');
+    const v = String(el.value || '').replace(/\D/g, '').slice(0, 4);
+    if (v !== el.value) el.value = v;
+    if (!$('admStErr').hidden) $('admStErr').hidden = true;
+  });
+  $('admStaffList').addEventListener('click', (ev) => {
+    const b = ev.target.closest('[data-staff-edit]');
+    if (b) openStaffEditor('edit', b.dataset.staffEdit);
+  });
   $('admExportBtn').addEventListener('click', exportXlsx);
+  $('admResetAllBtn').addEventListener('click', resetAllResponses);
+  $('admTbody').addEventListener('click', (ev) => {
+    const b = ev.target.closest('[data-reset-staff]');
+    if (b) resetStaffResponse(b.dataset.resetStaff, b.dataset.resetName || '');
+  });
   $('admFilters').addEventListener('click', (ev) => {
     const b = ev.target.closest('button[data-f]');
     if (!b) return;

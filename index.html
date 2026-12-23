@@ -8,7 +8,7 @@
 <meta name="theme-color" content="#070d1c">
 <link rel="icon" href="./assets/mancheon-logo-favicon.png">
 <link rel="apple-touch-icon" href="./assets/mancheon-logo-favicon.png">
-<link rel="stylesheet" href="./style.css?v=20261222b">
+<link rel="stylesheet" href="./style.css?v=20261223a">
 <script type="importmap">
 {
   "imports": {
@@ -202,6 +202,8 @@
         <button type="button" id="admRefreshBtn" class="btn">🔄 새로고침</button>
         <button type="button" id="admNewEventBtn" class="btn">➕ 새 모임 등록</button>
         <button type="button" id="admEditEventBtn" class="btn">✏️ 이 모임 수정</button>
+        <button type="button" id="admNewStaffBtn" class="btn">👥 직원 추가</button>
+        <button type="button" id="admResetAllBtn" class="btn danger">🧹 전체 초기화</button>
       </div>
 
       <form id="admEditor" class="adm-editor" hidden novalidate>
@@ -236,6 +238,36 @@
         </div>
       </form>
 
+      <form id="admStaffEditor" class="adm-editor adm-staff-editor" hidden novalidate>
+        <h4 id="admStaffHeading">👥 새 직원 추가</h4>
+        <label class="field" for="admStName"><span>이름 <em>*</em></span>
+          <input id="admStName" type="text" maxlength="30" autocomplete="off" placeholder="예: 홍길동">
+        </label>
+        <div class="grid-2">
+          <label class="field" for="admStRole"><span>직위 · 담당 <em>(선택)</em></span>
+            <input id="admStRole" type="text" maxlength="60" autocomplete="off" placeholder="예: 담임교사 · 3학년 2반">
+          </label>
+          <label class="field" for="admStPhone4"><span>휴대폰 뒷 4자리 <em id="admStPhoneMark">*</em></span>
+            <input id="admStPhone4" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off" placeholder="숫자 4자리">
+          </label>
+        </div>
+        <p class="muted small" id="admStPhoneHint">본인 확인에 쓰여요. 새 직원을 추가할 때는 휴대폰 뒷 4자리(숫자 4자리)가 꼭 필요해요.</p>
+        <label class="check adm-st-check" for="admStActive"><input id="admStActive" type="checkbox" checked> <span>재직 (입장 명단에 표시)</span></label>
+        <p id="admStErr" class="error" role="alert" hidden></p>
+        <div class="modal-actions">
+          <button type="button" id="admStCancel" class="btn">취소</button>
+          <button type="submit" id="admStSave" class="btn primary">💾 저장</button>
+        </div>
+      </form>
+
+      <details class="adm-staff-box" id="admStaffBox" open>
+        <summary class="adm-staff-summary">
+          <span class="adm-staff-title">👥 직원 명단</span>
+          <span id="admStaffSummary" class="muted small">…</span>
+        </summary>
+        <ul id="admStaffList" class="adm-staff-list" aria-label="직원 명단"></ul>
+      </details>
+
       <div class="adm-filter">
         <div class="chips" id="admFilters" role="group" aria-label="명단 거르기">
           <button type="button" data-f="all" class="on" aria-pressed="true">전체</button>
@@ -249,7 +281,7 @@
       <p id="admToast" class="adm-toast" role="status" hidden></p>
       <div class="adm-table-wrap">
         <table id="admTable" class="adm-table">
-          <thead><tr><th>#</th><th>이름</th><th>직위</th><th>참석여부</th><th>응답시각</th><th>비고</th></tr></thead>
+          <thead><tr><th>#</th><th>이름</th><th>직위</th><th>참석여부</th><th>응답시각</th><th>비고</th><th>관리</th></tr></thead>
           <tbody id="admTbody"></tbody>
         </table>
       </div>
@@ -279,6 +311,6 @@
 <noscript><div class="noscript">JavaScript를 켜야 3D 참석 조사 문을 이용할 수 있어요.</div></noscript>
 
 <script src="./vendor/xlsx.bundle.js"></script>
-<script type="module" src="./app.js?v=20261222b"></script>
+<script type="module" src="./app.js?v=20261223a"></script>
 </body>
 </html>

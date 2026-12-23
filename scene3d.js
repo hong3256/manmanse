@@ -386,7 +386,7 @@ export function createLobbyScene(container, opts = {}) {
     g.lineWidth = 4; g.strokeStyle = glow; g.shadowColor = glow; g.shadowBlur = 18;
     roundRect(g, 10, 14, W - 20, H - 28, 24); g.stroke();
     g.restore();
-    const text = kind === 'attend' ? '함께해요! 환영해요!' : '오늘은 여기까지~ 퇴근!';
+    const text = kind === 'attend' ? '함께해요! 환영해요!' : '더 맛있는거 드시러 가시는건가요~~~?';
     g.textAlign = 'center'; g.textBaseline = 'middle';
     fitFont(g, text, W - 150, 66, 30, 800, FONT);
     g.save();
