@@ -209,6 +209,16 @@ img { -webkit-user-drag: none; }
 .field input:disabled { opacity: 0.5; }
 .field select { appearance: none; -webkit-appearance: none; background-image: linear-gradient(45deg, transparent 50%, #cfdaf5 50%), linear-gradient(135deg, #cfdaf5 50%, transparent 50%); background-position: calc(100% - 18px) 21px, calc(100% - 13px) 21px; background-size: 5px 5px; background-repeat: no-repeat; padding-right: 32px; }
 .field select option { background: #0d1730; color: var(--ink); }
+.dt-row { display: flex; gap: 8px; align-items: stretch; min-width: 0; }
+.dt-row input[type=date] { flex: 1 1 auto; min-width: 0; color-scheme: dark; padding: 10px 10px; }
+.dt-row input[type=date]::-webkit-calendar-picker-indicator { opacity: 0.9; cursor: pointer; }
+.time-pick { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; }
+.time-pick select { width: 86px; min-height: 46px; padding: 10px 25px 10px 9px; font-weight: 700; }
+.time-pick .colon { font-weight: 900; color: #9fb0d4; margin: 0 -1px; }
+.dt-prev { margin-top: 2px; padding: 8px 10px; border-radius: 10px; border: 1px dashed rgba(143, 227, 255, 0.38); background: rgba(143, 227, 255, 0.08); color: #c9f1ff; font-size: 13px; font-weight: 800; line-height: 1.35; }
+.dt-prev.empty { color: #9fb0d4; font-weight: 600; border-color: var(--line); background: rgba(255, 255, 255, 0.03); }
+.dt-warn { padding: 8px 10px; border-radius: 10px; border: 1px solid rgba(255, 196, 92, 0.45); background: rgba(255, 196, 92, 0.12); color: #ffe2a6; font-size: 12px; font-weight: 700; line-height: 1.4; }
+@media (max-width: 420px) { .time-pick select { width: 78px; } }
 .muted { color: var(--muted); }
 .small { font-size: 12px; line-height: 1.45; }
 .error { color: var(--danger); font-size: 13px; font-weight: 700; margin: 6px 0 0; }

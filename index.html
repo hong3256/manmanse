@@ -8,7 +8,7 @@
 <meta name="theme-color" content="#070d1c">
 <link rel="icon" href="./assets/mancheon-logo-favicon.png">
 <link rel="apple-touch-icon" href="./assets/mancheon-logo-favicon.png">
-<link rel="stylesheet" href="./style.css?v=20261223a">
+<link rel="stylesheet" href="./style.css?v=20261223b">
 <script type="importmap">
 {
   "imports": {
@@ -211,14 +211,22 @@
         <label class="field" for="admEdTitle"><span>모임 이름</span>
           <input id="admEdTitle" type="text" maxlength="60" autocomplete="off" placeholder="예: 2027년 송년회">
         </label>
-        <div class="grid-2">
-          <label class="field" for="admEdDate"><span>날짜 · 시간</span>
-            <input id="admEdDate" type="text" maxlength="60" autocomplete="off" placeholder="예: 2027. 12. 24. (금) 18:00">
-          </label>
-          <label class="field" for="admEdLoc"><span>장소</span>
-            <input id="admEdLoc" type="text" maxlength="60" autocomplete="off" placeholder="예: 만천초등학교 체육관">
-          </label>
+        <div class="field">
+          <span>날짜 · 시간 *</span>
+          <div class="dt-row">
+            <input id="admEdDate" type="date" aria-label="모임 날짜">
+            <div class="time-pick" role="group" aria-label="모임 시간 선택">
+              <select id="admEdHour" aria-label="시"></select>
+              <span class="colon">:</span>
+              <select id="admEdMin" aria-label="분"></select>
+            </div>
+          </div>
+          <div class="dt-prev empty" id="admEdDatePreview" aria-live="polite">날짜와 시간을 선택하세요.</div>
+          <div class="dt-warn" id="admEdDateWarn" hidden></div>
         </div>
+        <label class="field" for="admEdLoc"><span>장소</span>
+          <input id="admEdLoc" type="text" maxlength="60" autocomplete="off" placeholder="예: 만천초등학교 체육관">
+        </label>
         <label class="field" for="admEdNote"><span>안내 문구 <em>(선택)</em></span>
           <input id="admEdNote" type="text" maxlength="300" autocomplete="off" placeholder="플랜카드 아래 작은 글씨">
         </label>
@@ -311,6 +319,6 @@
 <noscript><div class="noscript">JavaScript를 켜야 3D 참석 조사 문을 이용할 수 있어요.</div></noscript>
 
 <script src="./vendor/xlsx.bundle.js"></script>
-<script type="module" src="./app.js?v=20261223a"></script>
+<script type="module" src="./app.js?v=20261223b"></script>
 </body>
 </html>

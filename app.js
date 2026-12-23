@@ -34,6 +34,152 @@ function demoStamp() {
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
 }
 
+/* ───────────────────────── 일시 선택·표시 도우미 ─────────────────────────
+ * 시트가 날짜 셀로 바꿔 버린 JavaScript Date 문자열과 예전 자유 입력을 모두 읽고,
+ * 저장은 시트가 다시 날짜로 자동 변환하지 않는 한국어 형식(2027년 1월 4일 (월) 17:30)으로 합니다. */
+const KO_DAYS = ['일', '월', '화', '수', '목', '금', '토'];
+const EN_MONTHS = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+function dtValid(y, m, d) {
+  if (!(y >= 1900 && y <= 2999 && m >= 1 && m <= 12 && d >= 1 && d <= 31)) return false;
+  const t = new Date(y, m - 1, d);
+  return t.getFullYear() === y && t.getMonth() === m - 1 && t.getDate() === d;
+}
+function dtWeekday(y, m, d) { return KO_DAYS[new Date(y, m - 1, d).getDay()]; }
+function dtKorean(y, m, d, hh, mm) {
+  let out = `${y}년 ${m}월 ${d}일 (${dtWeekday(y, m, d)})`;
+  if (hh !== null && hh !== undefined && hh !== '' && mm !== null && mm !== undefined && mm !== '') out += ` ${pad2(hh)}:${pad2(mm)}`;
+  return out;
+}
+function dtResolveYear(m, d, wd) {
+  const now = new Date();
+  const ty = now.getFullYear();
+  const today = new Date(ty, now.getMonth(), now.getDate());
+  const ys = [ty - 1, ty, ty + 1, ty + 2];
+  const ok = [];
+  for (const y of ys) {
+    if (!dtValid(y, m, d)) continue;
+    if (wd && dtWeekday(y, m, d) !== wd) continue;
+    ok.push(y);
+  }
+  if (!ok.length) return wd ? null : ty;
+  for (const y of ok) if (new Date(y, m - 1, d) >= today) return y;
+  return ok[ok.length - 1];
+}
+function dtTimeFrom(rest) {
+  let s = String(rest || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!s) return null;
+  s = s.replace(/^[\s,·\-]*(?:\(?\s*[일월화수목금토]\s*\)?\s*(?:요일)?|(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?)[,\s]*/i, '');
+  let ap = null;
+  if (/오전|(?:^|[^a-z])am(?:[^a-z]|$)/i.test(s)) ap = 'am';
+  else if (/오후|(?:^|[^a-z])pm(?:[^a-z]|$)/i.test(s)) ap = 'pm';
+  const m = s.match(/(\d{1,2})\s*(?::|시)\s*(?:(\d{1,2})\s*(?:분|min)?)?/);
+  if (!m) return null;
+  let h = parseInt(m[1], 10);
+  const mi = m[2] !== undefined ? parseInt(m[2], 10) : 0;
+  if (ap === 'pm' && h < 12) h += 12;
+  if (ap === 'am' && h === 12) h = 0;
+  if (!(h >= 0 && h <= 23 && mi >= 0 && mi <= 59)) return null;
+  return { hour: pad2(h), min: pad2(mi) };
+}
+function parseDateTimeText(text) {
+  let s = String(text === null || text === undefined ? '' : text).replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!s) return null;
+  let m, y, mo, d, h, mi, ap, rest;
+
+  /* 1) JavaScript Date 문자열: Sun Jan 04 2026 17:30:00 GMT+0900 (Korean Standard Time) */
+  m = s.match(/^(?:[A-Za-z]{3,9},?\s+)?(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{1,2}),?\s+(\d{4})[\s,T]+(\d{1,2}):(\d{2})(?::\d{2})?(?:\s*(AM|PM))?/i);
+  if (m) {
+    y = parseInt(m[3], 10); mo = EN_MONTHS[m[1].toLowerCase()]; d = parseInt(m[2], 10);
+    h = parseInt(m[4], 10); mi = parseInt(m[5], 10); ap = m[6] ? m[6].toLowerCase() : null;
+    if (ap === 'pm' && h < 12) h += 12;
+    if (ap === 'am' && h === 12) h = 0;
+    if (!dtValid(y, mo, d) || h < 0 || h > 23 || mi < 0 || mi > 59) return null;
+    return { year: y, month: mo, day: d, hour: pad2(h), min: pad2(mi), date: `${y}-${pad2(mo)}-${pad2(d)}` };
+  }
+
+  /* 2) ISO 형식: 2026-12-23T18:00:00 */
+  m = s.match(/^(\d{4})[-\/.](\d{1,2})[-\/.](\d{1,2})[T\s]+(\d{1,2}):(\d{2})(?::\d{2})?/);
+  if (m) {
+    y = parseInt(m[1], 10); mo = parseInt(m[2], 10); d = parseInt(m[3], 10); h = parseInt(m[4], 10); mi = parseInt(m[5], 10);
+    if (!dtValid(y, mo, d) || h < 0 || h > 23 || mi < 0 || mi > 59) return null;
+    return { year: y, month: mo, day: d, hour: pad2(h), min: pad2(mi), date: `${y}-${pad2(mo)}-${pad2(d)}` };
+  }
+
+  /* 3) 연도가 있는 한국어·점·하이픈 날짜: 2027년 1월 4일(월) 17:30 / 2027. 1. 4. (월) 17:30 */
+  m = s.match(/^(\d{4})\s*(?:년|[.\-/])\s*(\d{1,2})\s*(?:월|[.\-/])\s*(\d{1,2})\s*(?:일|\.)?\s*(.*)$/);
+  if (m) {
+    y = parseInt(m[1], 10); mo = parseInt(m[2], 10); d = parseInt(m[3], 10); rest = m[4] || '';
+    if (!dtValid(y, mo, d)) return null;
+    const t = dtTimeFrom(rest);
+    return { year: y, month: mo, day: d, hour: t ? t.hour : '', min: t ? t.min : '', date: `${y}-${pad2(mo)}-${pad2(d)}` };
+  }
+
+  /* 4) 연도가 없는 한국어 날짜: 12월 30일 (수) 17시 30분 / 1월 4일 일요일 17:30 */
+  m = s.match(/^(\d{1,2})\s*월\s*(\d{1,2})\s*일\s*(.*)$/);
+  if (m) {
+    mo = parseInt(m[1], 10); d = parseInt(m[2], 10); rest = m[3] || '';
+    const wm = rest.match(/([일월화수목금토])요일/) || rest.match(/\(\s*([일월화수목금토])\s*\)/);
+    const wd = wm ? wm[1] : null;
+    y = dtResolveYear(mo, d, wd);
+    if (!y || !dtValid(y, mo, d)) return null;
+    const t = dtTimeFrom(rest);
+    return { year: y, month: mo, day: d, hour: t ? t.hour : '', min: t ? t.min : '', date: `${y}-${pad2(mo)}-${pad2(d)}` };
+  }
+
+  /* 5) 연도 없는 12/30(수) 18:00 같은 형식 */
+  m = s.match(/^(\d{1,2})[\/](\d{1,2})\.?\s*(.*)$/);
+  if (m) {
+    mo = parseInt(m[1], 10); d = parseInt(m[2], 10); rest = m[3] || '';
+    const wm = rest.match(/([일월화수목금토])요일/) || rest.match(/\(\s*([일월화수목금토])\s*\)/);
+    const wd = wm ? wm[1] : null;
+    y = dtResolveYear(mo, d, wd);
+    if (!y || !dtValid(y, mo, d)) return null;
+    const t = dtTimeFrom(rest);
+    return { year: y, month: mo, day: d, hour: t ? t.hour : '', min: t ? t.min : '', date: `${y}-${pad2(mo)}-${pad2(d)}` };
+  }
+  return null;
+}
+function prettyDateText(text) {
+  const p = parseDateTimeText(text);
+  if (!p) return String(text === null || text === undefined ? '' : text).trim();
+  return dtKorean(p.year, p.month, p.day, p.hour, p.min);
+}
+function dtPreviewText() {
+  const dv = $('admEdDate').value || '';
+  const hv = $('admEdHour').value || '';
+  const mv = $('admEdMin').value || '';
+  const m = dv.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return '';
+  const y = parseInt(m[1], 10), mo = parseInt(m[2], 10), d = parseInt(m[3], 10);
+  if (!dtValid(y, mo, d)) return '';
+  return dtKorean(y, mo, d, hv, mv) + (hv === '' || mv === '' ? ' · 시간 미선택' : '');
+}
+function updateAdmDatePreview() {
+  const txt = dtPreviewText();
+  const prev = $('admEdDatePreview');
+  if (!prev) return;
+  if (txt) {
+    prev.textContent = txt;
+    prev.classList.remove('empty');
+  } else if (state.admin.editDateLegacy) {
+    prev.textContent = '날짜를 새로 고르면 저장할 때 일시가 바뀝니다.';
+    prev.classList.add('empty');
+  } else {
+    prev.textContent = '날짜와 시간을 선택하세요.';
+    prev.classList.add('empty');
+  }
+}
+function fillAdmTimeSelects() {
+  const h = $('admEdHour'), mi = $('admEdMin');
+  if (!h || !mi) return;
+  let hh = '<option value="">시</option>';
+  for (let i = 0; i < 24; i++) hh += `<option value="${pad2(i)}">${pad2(i)}시</option>`;
+  let mm = '<option value="">분</option>';
+  for (let j = 0; j < 60; j++) mm += `<option value="${pad2(j)}">${pad2(j)}분</option>`;
+  h.innerHTML = hh;
+  mi.innerHTML = mm;
+}
+
 /* ───────────────────────── 상태 ───────────────────────── */
 const state = {
   api: '', demo: DEMO, ready: false,
@@ -43,7 +189,7 @@ const state = {
   stage: 'gate', busy: false, pendingKind: null, phonePurpose: 'choose',
   myChoice: null, myStatus: null,
   soundMuted: lsGet(LS.sound, '0') === '1',
-  admin: { unlocked: false, pin: '', data: null, eventId: '', filter: 'all', query: '', editMode: '', staffEditId: '' },
+  admin: { unlocked: false, pin: '', data: null, eventId: '', filter: 'all', query: '', editMode: '', staffEditId: '', editDateLegacy: '' },
 };
 let lobby = null;
 
@@ -336,7 +482,7 @@ function renderGateEvent() {
   const list = selectableEvents();
   const multi = list.length >= 2;
   const badge = state.demo ? '예시 모드' : (ev.status === 'closed' ? '마감된 모임' : '지금 모임');
-  const meta = [ev.dateText, ev.location].filter(Boolean).join(' · ');
+  const meta = [prettyDateText(ev.dateText), ev.location].filter(Boolean).join(' · ');
   const counts = ev.counts || (state.data && state.data.counts) || null;
   const cnt = counts ? ` · 참석 ${counts.attend} · 불참 ${counts.absent}` : '';
   const sig = [state.demo ? 'd' : 'r', state.eventId, ev.eventId, ev.status, ev.example ? '1' : '0', multi ? 'm' : 's',
@@ -370,7 +516,7 @@ function applyEvent(ev, opts) {
   state.event = ev;
   if (prevId && prevId !== ev.eventId) { state.myChoice = null; state.myStatus = null; }
   if (ev.counts && state.data) state.data.counts = ev.counts;
-  if (lobby) lobby.setBanner({ title: ev.title, dateText: ev.dateText, location: ev.location, note: ev.note, example: ev.example });
+  if (lobby) lobby.setBanner({ title: ev.title, dateText: prettyDateText(ev.dateText), location: ev.location, note: ev.note, example: ev.example });
   renderGateEvent();
   renderHudEvent();
   renderMyStatusHint();
@@ -677,7 +823,7 @@ function renderHudEvent() {
   const ev = state.event;
   if (!ev) return;
   $('hudEventTitle').textContent = ev.title;
-  const meta = [ev.dateText, ev.location].filter(Boolean).join(' · ');
+  const meta = [prettyDateText(ev.dateText), ev.location].filter(Boolean).join(' · ');
   $('hudEventMeta').textContent = meta ? '· ' + meta : '';
   $('hudBadge').textContent = state.demo ? '예시' : '모임';
   const can = selectableEvents().length >= 2;
@@ -952,7 +1098,7 @@ function renderStatusModal() {
   const d = state.data || {};
   const ev = state.event || {};
   const counts = d.counts || { attend: 0, absent: 0, pending: 0, total: 0 };
-  $('statusMeta').textContent = [ev.title, ev.dateText, state.demo ? '예시 데이터' : ''].filter(Boolean).join(' · ');
+  $('statusMeta').textContent = [ev.title, prettyDateText(ev.dateText), state.demo ? '예시 데이터' : ''].filter(Boolean).join(' · ');
   let html = statCardsHtml(counts);
   if (d.listVisible) {
     const lists = computeLists();
@@ -1041,7 +1187,7 @@ function renderAdmin() {
   const c = d.counts || { attend: 0, absent: 0, pending: 0, total: 0 };
   $('admEventTitle').textContent = ev ? ev.title : '등록된 모임이 없어요';
   $('admEventMeta').textContent = ev
-    ? [ev.dateText, ev.location, ev.status === 'closed' ? '마감됨' : '열림', ev.showListToAll ? '명단 공개' : '명단 비공개'].filter(Boolean).join(' · ')
+    ? [prettyDateText(ev.dateText), ev.location, ev.status === 'closed' ? '마감됨' : '열림', ev.showListToAll ? '명단 공개' : '명단 비공개'].filter(Boolean).join(' · ')
     : '아래 "➕ 새 모임 등록"으로 모임을 만들어 보세요.';
   const events = d.events || [];
   $('admEventSel').innerHTML = events.length
@@ -1230,7 +1376,16 @@ function openEditor(mode) {
   if (mode === 'edit' && ev) {
     $('admEdHeading').textContent = '✏️ 모임 정보 수정';
     $('admEdTitle').value = ev.title || '';
-    $('admEdDate').value = ev.dateText || '';
+    const parsed = parseDateTimeText(ev.dateText || '');
+    $('admEdDate').value = parsed ? parsed.date : '';
+    $('admEdHour').value = parsed && parsed.hour !== '' ? parsed.hour : '';
+    $('admEdMin').value = parsed && parsed.min !== '' ? parsed.min : '';
+    a.editDateLegacy = !parsed && ev.dateText ? String(ev.dateText).trim() : '';
+    $('admEdDateWarn').hidden = !a.editDateLegacy;
+    if (a.editDateLegacy) {
+      $('admEdDateWarn').textContent = `기존 일시 “${a.editDateLegacy}”은(는) 자동으로 읽지 못했어요. 날짜·시간을 새로 고르지 않고 저장하면 기존 글자를 그대로 둡니다.`;
+    }
+    updateAdmDatePreview();
     $('admEdLoc').value = ev.location || '';
     $('admEdNote').value = ev.note || '';
     $('admEdStatus').value = ev.status === 'closed' ? 'closed' : 'open';
@@ -1239,6 +1394,12 @@ function openEditor(mode) {
     $('admEdHeading').textContent = '➕ 새 모임 등록';
     $('admEdTitle').value = '';
     $('admEdDate').value = '';
+    $('admEdHour').value = '';
+    $('admEdMin').value = '';
+    a.editDateLegacy = '';
+    $('admEdDateWarn').hidden = true;
+    $('admEdDateWarn').textContent = '';
+    updateAdmDatePreview();
     $('admEdLoc').value = '';
     $('admEdNote').value = '';
     $('admEdStatus').value = 'open';
@@ -1253,11 +1414,24 @@ async function saveEventEditor(ev) {
   const a = state.admin, d = a.data;
   const title = $('admEdTitle').value.trim();
   if (!title) { $('admEdErr').textContent = '모임 이름을 넣어 주세요.'; $('admEdErr').hidden = false; return; }
+  const dv = $('admEdDate').value || '', hv = $('admEdHour').value || '', mv = $('admEdMin').value || '';
+  let dateText = '';
+  if (!dv && !hv && !mv && a.editDateLegacy) {
+    dateText = a.editDateLegacy;
+  } else {
+    if (!dv) { $('admEdErr').textContent = '달력에서 모임 날짜를 선택해 주세요.'; $('admEdErr').hidden = false; $('admEdDate').focus(); return; }
+    if (hv === '' || mv === '') { $('admEdErr').textContent = '모임 시간(시·분)을 선택해 주세요.'; $('admEdErr').hidden = false; $('admEdHour').focus(); return; }
+    const dm = dv.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!dm || !dtValid(parseInt(dm[1], 10), parseInt(dm[2], 10), parseInt(dm[3], 10))) {
+      $('admEdErr').textContent = '날짜를 다시 선택해 주세요.'; $('admEdErr').hidden = false; $('admEdDate').focus(); return;
+    }
+    dateText = dtKorean(parseInt(dm[1], 10), parseInt(dm[2], 10), parseInt(dm[3], 10), hv, mv);
+  }
   const editing = a.editMode === 'edit' && d && d.event;
   const body = {
     action: 'adminSaveEvent', pin: a.pin,
     eventId: editing ? d.event.eventId : '',
-    title, dateText: $('admEdDate').value.trim(), location: $('admEdLoc').value.trim(), note: $('admEdNote').value.trim(),
+    title, dateText, location: $('admEdLoc').value.trim(), note: $('admEdNote').value.trim(),
     status: $('admEdStatus').value, showListToAll: $('admEdShowList').checked,
   };
   $('admEdSave').disabled = true;
@@ -1307,7 +1481,7 @@ function exportXlsx() {
   merges.push('A1:F1');
   // 2행: 일시 · 장소
   const subStyle = { font: { name: FONT, sz: 11, bold: true, color: { rgb: 'FFFFFF' } }, fill: { fgColor: { rgb: '2C4A8A' } }, alignment: center };
-  const subText = `일시: ${ev.dateText || '-'}   |   장소: ${ev.location || '-'}${ev.note ? '   |   ' + ev.note : ''}`;
+  const subText = `일시: ${prettyDateText(ev.dateText) || '-'}   |   장소: ${ev.location || '-'}${ev.note ? '   |   ' + ev.note : ''}`;
   for (const col of ['A', 'B', 'C', 'D', 'E', 'F']) ws[col + '2'] = { v: col === 'A' ? subText : '', t: 's', s: subStyle };
   merges.push('A2:F2');
   // 3행: 요약
@@ -1370,6 +1544,12 @@ function exportXlsx() {
 }
 
 function bindAdmin() {
+  fillAdmTimeSelects();
+  updateAdmDatePreview();
+  $('admEdDate').addEventListener('change', updateAdmDatePreview);
+  $('admEdDate').addEventListener('input', updateAdmDatePreview);
+  $('admEdHour').addEventListener('change', updateAdmDatePreview);
+  $('admEdMin').addEventListener('change', updateAdmDatePreview);
   $('adminBtn').addEventListener('click', openAdmin);
   $('adminLogin').addEventListener('submit', (ev) => { ev.preventDefault(); adminLogin(); });
   $('admEventSel').addEventListener('change', () => { state.admin.eventId = $('admEventSel').value; refreshAdmin(); });
@@ -1781,6 +1961,7 @@ function bindCommon() {
 window.__manmanse = {
   state,
   fx, sfx,
+  parseDateTimeText, prettyDateText, dtKorean,
   get lobby() { return lobby; },
   getDebug() {
     return {
